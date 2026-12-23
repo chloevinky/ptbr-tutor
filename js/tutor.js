@@ -1,7 +1,7 @@
 // The lesson: what the tutor is told, what comes back, and what is saved.
 import { ask } from "./claude.js";
 import { BANDS, BEHAVIOUR, CONTEXT, SKILLS } from "./config.js";
-import { GRAMMAR, SOUNDS } from "./content.js";
+import { GRAMMAR, SITUATIONS, SOUNDS } from "./content.js";
 import { level, record } from "./levels.js";
 import { PROMPTS, SHAPES } from "./prompts.js";
 import { language } from "./speech.js";
@@ -278,9 +278,17 @@ function fixedSentence(written, c, corrections) {
 
 /* ---- the plan, written while the tutor and learner chat ---- */
 
+const levelNow = () => BANDS.indexOf(bandFor((level("writing").score + level("speaking").score) / 2));
+
+// Situations not done yet, starting at the learner's level, then easier ones and the next level up.
+function nextSituations() {
+  const at = levelNow(), done = new Set(db().sessions.map((s) => s.data.situation_id)), far = (s) => Math.abs(BANDS.indexOf(s.band) - at + 0.1);
+  return SITUATIONS.filter((s) => !done.has(s.id) && BANDS.indexOf(s.band) <= at + 1).sort((a, b) => far(a) - far(b)).slice(0, 12);
+}
+
 // The next grammar at the learner's level, then anything skipped below it, then what they know least well.
 function nextGrammar() {
-  const { grammar } = db(), at = BANDS.indexOf(bandFor((level("writing").score + level("speaking").score) / 2));
+  const { grammar } = db(), at = levelNow();
   const fresh = GRAMMAR.filter((g) => !grammar[g.id]), known = GRAMMAR.filter((g) => grammar[g.id]).sort((a, b) => grammar[a.id].mastery - grammar[b.id].mastery);
   return [...fresh.filter((g) => BANDS.indexOf(g.band) >= at), ...known, ...fresh.filter((g) => BANDS.indexOf(g.band) < at)].slice(0, 6);
 }
@@ -299,13 +307,14 @@ export async function plan(id) {
       const { data } = find(d, "sessions", id);
       data.tries = (data.tries || 0) + 1;
     });
-    const choices = nextGrammar(), { request, system } = session(id).data;
+    const choices = nextGrammar(), situations = nextSituations(), { request, system } = session(id).data;
     const recent = db().sessions.filter((s) => s.mode === "lesson" && s.data.plan).slice(-6).map((s) => s.data.title);
     const made = await ask("lesson", {
       system: [PROMPTS.plan, system], schema: SHAPES.lesson,
       messages: [
         `Prepare the lesson for ${today()}.`, request && `The learner asked for this today: ${request}`,
         `Grammar to choose from:\n${choices.map((g) => `- ${g.id}: ${g.name} (${g.band})`).join("\n")}`,
+        situations.length > 0 && `Situations not done yet:\n${situations.map((s) => `- ${s.id}: ${s.name} (${s.band})`).join("\n")}`,
         recent.length > 0 && `Recent lessons, so choose another situation: ${recent.join("; ")}`,
       ].filter(Boolean).join("\n\n"),
     });
@@ -316,7 +325,7 @@ export async function plan(id) {
       if (s.ended_at) return;
       const first = data.sheets.length + 1, grammar = GRAMMAR.find((g) => g.id === made.grammar_id) || choices[0];
       data.sheets.push(...sheets);
-      Object.assign(data, { title: made.title_en, goal: made.goal_en, grammar_id: grammar.id, plan: true, first_planned: first });
+      Object.assign(data, { title: made.title_en, goal: made.goal_en, grammar_id: grammar.id, situation_id: made.situation_id, plan: true, first_planned: first });
       tellLater(d, id, [`[plan] Your lesson plan is ready.\nLesson: ${made.title_en}\nGoal: ${made.goal_en}\nGrammar point: ${grammar.name}`,
         ...sheets.map((s, i) => sheetText(s, first + i)), `Scene to act out at the end: ${made.scene_en}`].join("\n\n"));
     });
