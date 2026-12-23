@@ -12,8 +12,16 @@ export const CAPS = { daily: 0.5, monthly: 10 }; // USD; the learner can change 
 export const TASKS = {
   tutor: { ...HAIKU, effort: "medium", max_tokens: 8000 }, // every reply in a lesson; at "low" it corrected things that were right
   wrap: { ...HAIKU, effort: "medium", max_tokens: 6000 }, // notes at the end of a lesson
+  cards: { ...HAIKU, effort: "medium", max_tokens: 6000 }, // flashcards from a lesson
   lesson: { ...SONNET, effort: "medium", max_tokens: 12000 }, // the sheets for one lesson
   assess: { ...SONNET, effort: "medium", max_tokens: 5000 }, // the level, once, after the first meeting
+};
+
+// Seconds, for listening to the learner.
+export const LISTENING = {
+  quiet: 2, quiet_repeat: 1.2, // a pause this long ends the turn; learners stop to think, so it is generous
+  idle: 25, // nobody speaks: stop listening
+  longest: 55, longest_scored: 28, // Azure takes 60, or 30 when it scores the sounds
 };
 
 export const API = { timeout_seconds: 120, retries: 1 };

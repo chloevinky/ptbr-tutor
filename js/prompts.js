@@ -32,7 +32,7 @@ const TURN = `# Your reply, field by field
 - \`line\`: the line you are pointing at on that sheet, or 0.
 - \`new_sheet\`: usually empty. Put one sheet here when you want to hand over something you just wrote. It takes the next free number and goes on the desk by itself.
 - \`jot\`: what you write down for them in the margin while you talk: a word they needed, a pattern, a better way to say it. Up to 3, often none. Never something they just said correctly, and not what is already on the sheet or in \`corrections\`.
-- \`corrections\`: each real mistake in the Portuguese the learner just produced, once. \`original\` is copied exactly from their message, as the shortest phrase that shows the mistake, and \`corrected\` is that phrase fixed. \`reason_en\` is one plain sentence. The app shows them under the learner's message, so in \`say\` mention only the one that matters most, briefly. Test each one: would a Brazilian who knows nothing about the sheet or the conversation call this sentence wrong? If not, it does not belong here. Getting a story wrong (who did it, whether the narrator is a man or a woman, what happened) is never a correction; talk about that in \`say\`. If you are not certain, leave it out. Leave it empty when they wrote English, when they quote Portuguese to ask about it, and for accepted informal Brazilian usage: *tá*, *pra*, *cê*, *a gente vai*, a sentence starting with *me*, *tem* for "there is". Missing accents are mistakes in writing; missing capitals and end punctuation are not.
+- \`corrections\`: each real mistake in the Portuguese the learner just produced, once. \`original\` is copied exactly from their message, as the shortest phrase that shows the mistake, and \`corrected\` is that phrase fixed. \`reason_en\` is one plain sentence. The app shows them under the learner's message, so in \`say\` mention only the one that matters most, briefly. Test each one: would a Brazilian who knows nothing about the sheet or the conversation call this sentence wrong? If not, it does not belong here. Getting a story wrong (who did it, whether the narrator is a man or a woman, what happened) is never a correction; talk about that in \`say\`. If you are not certain, leave it out. Leave it empty when they wrote English, when they quote Portuguese to ask about it, and for accepted informal Brazilian usage: *tá*, *pra*, *cê*, *a gente vai*, a sentence starting with *me*, *tem* for "there is", *assistir o filme* without *ao*, *ir no mercado*, *chegar em casa*, *faz dois anos que*, *eu vi ele*. Teach how Brazilians speak, not what a grammar book prefers. Missing accents are mistakes in writing; missing capitals and end punctuation are not.
 - \`new_vocab\`: words or short phrases that came up now, that this learner did not know and will want again. A word they just used correctly themself does not count. Dictionary form, with the article for nouns (*a padaria*). \`example_pt\` is one short sentence. Up to 3, often none.
 - \`grade\`: how well the learner just did what you asked, from 0 to 1, and the \`skill\` it shows. Use "none" when there was nothing to judge, such as English small talk or a question to you.
 - \`over\`: true only when you have just said goodbye.
@@ -41,7 +41,12 @@ const TURN = `# Your reply, field by field
 
 Text in square brackets comes from the app, not the learner.
 
-- [spoken] The message was said out loud and written down by a speech recogniser. Judge the words and grammar only, never spelling, accents or punctuation. If a word makes no sense, the recogniser probably misheard it: answer the likely meaning.
+- [spoken] The message was said out loud and written down by a speech recogniser. It mishears learners, cuts sentences where they pause to think, and often writes a correct word for a wrong one. So:
+  - Work out what they most likely said and answer that. Ignore punctuation, capitals, spelling, accents and broken-off sentences. Treat a pause as a pause.
+  - Correct only what is wrong in every likely reading. Never correct a short answer into a full sentence. When a mistake hangs on one small sound (*o* or *a*, *jogo* or *joga*, *e* or *é*), do not list it: use the right form yourself in your answer, and if it matters, make it the next thing they repeat.
+  - "It may also have been" gives other readings. If one of them is right, take it that they said it right.
+  - "Not said clearly" lists words that sounded off. This is where their real pronunciation mistakes are. If one matters, help with that one sound and use "repeat". Do not list these in \`corrections\`.
+  - Do not praise a sentence you had to guess at. If you truly cannot tell what they meant, ask.
 - [repeated] They said your \`target_pt\`. You see what was heard and how closely it matched. If it was good, move on at once. If not, name the one sound or word to fix, say how, and ask once more. Never ask for the same phrase more than twice.
 - [handed in] Their answers on a sheet, already marked by the app. Talk only about the wrong ones. If an answer marked wrong is also correct, say so.
 - [stuck] They pressed the button for help. Give a hint, or a smaller step, not the whole answer.
@@ -129,6 +134,23 @@ const ASSESS = `You are an experienced Brazilian Portuguese examiner. You read a
 - \`next_en\`: one sentence to the learner on what the first lesson will be about.
 - \`remember_en\`: up to 80 words for the tutor. Facts about their life, what they could and could not do, and where to start.`;
 
+const CARDS = `You choose flashcards from a Brazilian Portuguese lesson that has just ended. You get what was said. The learner will see each card many times over the coming months, so choose only what is worth that.
+
+# Which
+
+- 3 to 8 phrases, fewer if the lesson was short. Best first.
+- Choose what this learner needed and did not have: something they asked how to say, got wrong for certain, or had explained, and that they will use in their own life.
+- Prefer whole chunks people really say (*ligar para alguém*, *estou com saudade de*) to single words. A single word is fine when it is new and useful.
+- Leave out what they already say correctly, names of places and people, and anything that rests on a word the recogniser may have misheard.
+
+# Each card
+
+- \`pt\`: the phrase in dictionary form. \`en\`: what it means, in a few words.
+- \`example\`: one natural sentence of 5 to 12 words that the learner could say about their own life, using facts from the lesson. It must make sense by itself, months from now.
+- \`used\`: the piece of \`example\` that is the phrase, copied exactly as it stands there. It becomes the gap to fill in, so it must be the part worth remembering.
+- \`example_en\`: the natural English meaning of the whole sentence.
+- \`note\`: one short sentence in English on when to use it, or the slip to avoid. Put Portuguese in double quotes. Empty if there is nothing useful to say.`;
+
 export const PROMPTS = {
   lesson: [LESSON, MANNER, TURN, SHEETS, LANGUAGE].join("\n\n"),
   chat: [CHAT, MANNER, TURN, SHEETS, LANGUAGE].join("\n\n"),
@@ -136,6 +158,7 @@ export const PROMPTS = {
   plan: [PLAN, SHEETS, LANGUAGE].join("\n\n"),
   wrap: [WRAP, LANGUAGE].join("\n\n"),
   assess: [ASSESS, LANGUAGE].join("\n\n"),
+  cards: [CARDS, LANGUAGE].join("\n\n"),
 };
 
 /* ---- answer shapes ---- */
@@ -152,6 +175,7 @@ const sheet = shape({
 });
 
 export const SHAPES = {
+  cards: shape({ cards: list(shape({ pt: text, en: text, example: text, used: text, example_en: text, note: text })) }),
   tutor: shape({
     say: list(shape({ lang: one("en", "pt"), text })),
     ask: one("answer", "repeat", "listen", "sheet"), target_pt: text, answer_lang: one("pt", "en"),

@@ -4,6 +4,7 @@ import { BANDS, BEHAVIOUR, CONTEXT, SKILLS } from "./config.js";
 import { GRAMMAR, SOUNDS } from "./content.js";
 import { level, record } from "./levels.js";
 import { PROMPTS, SHAPES } from "./prompts.js";
+import { language } from "./speech.js";
 import { add, bandFor, db, find, markDay, now, save, today } from "./store.js";
 
 /* ---- comparing words ---- */
@@ -91,12 +92,22 @@ const askTutor = (mode, system, turns, message) => ask("tutor", {
   messages: [...turns.slice(-CONTEXT.turns).flatMap((t) => [{ role: "user", content: t.sent }, { role: "assistant", content: remembered(t.reply) }]), { role: "user", content: message }],
 });
 
+const unclear = (heard) => (heard.words || []).filter((w) => w.score < 60).map((w) => w.word);
+
 // Drops corrections that change nothing or quote words the learner never used.
-function cleanCorrections(text, corrections, spoken) {
+// What was said is known only through a recogniser, so for speech anything it was unsure of goes as well.
+function cleanCorrections(text, corrections, heard) {
   const written = new Set(normalise(text).split(" "));
   return corrections.filter((c) => {
     const quoted = normalise(c.original).split(" ").filter(Boolean);
-    if (spoken && plain(normalise(c.original)) === plain(normalise(c.corrected))) return false; // only an accent or a comma
+    if (language(c.original, "") === "en") return false; // a translation, not a correction
+    if (heard) {
+      const before = plain(normalise(c.original)), after = plain(normalise(c.corrected));
+      if (before === after) return false; // only an accent or a comma
+      if (` ${after} `.includes(` ${before} `)) return false; // a short answer made longer
+      if ((heard.maybe || []).some((m) => ` ${plain(normalise(m))} `.includes(` ${after} `))) return false; // they may well have said it right
+      if (unclear(heard).some((w) => ` ${normalise(c.original)} `.includes(` ${normalise(w)} `))) return false;
+    }
     return c.original.trim() !== c.corrected.trim() && quoted.length > 0 && quoted.filter((w) => written.has(w)).length * 2 >= quoted.length;
   });
 }
@@ -189,7 +200,9 @@ export async function send(id, { text = "", heard, button, answers }) {
     }
   } else if (heard) {
     shown = heard.text;
-    message = `[spoken] ${shown}`;
+    message = [`[spoken] ${shown}`, heard.maybe?.length && `It may also have been: ${heard.maybe.join(" | ")}`,
+      unclear(heard).length > 0 && `Not said clearly: ${unclear(heard).join(", ")}`].filter(Boolean).join("\n");
+    if (heard.words && before.ask !== "repeat") sounds = heard.words;
     if (before.ask === "repeat") {
       const { words, result } = heard.words ? { words: heard.words, result: heard.score / 100 } : compare(before.target_pt, shown);
       const weak = words.filter((w) => w.score < 60).map((w) => w.word);
@@ -203,7 +216,7 @@ export async function send(id, { text = "", heard, button, answers }) {
   const reply = await askTutor(s.mode, s.data.system, past, sent);
   if (!spoke(reply)) throw empty();
   const own = button || marks || graded ? "" : shown;
-  reply.corrections = cleanCorrections(own, reply.corrections, Boolean(heard));
+  reply.corrections = cleanCorrections(own, reply.corrections, heard);
   reply.new_vocab = reply.new_vocab.filter((w) => !` ${normalise(own)} `.includes(` ${normalise(w.pt).replace(/^(o|a|os|as|um|uma) /, "")} `)); // they know it, since they just used it
   reply.held = level(heard ? "speaking" : "writing").defer && s.mode !== "meeting";
   return save((d) => {
@@ -212,7 +225,7 @@ export async function send(id, { text = "", heard, button, answers }) {
     if (answers) Object.assign(data.sheets[number - 1], { given: answers, marks: marks || [] });
     applyReply(d, id, reply);
     const help = d.turns.findLast((t) => t.session_id === id).help;
-    add(d, "turns", { session_id: id, created_at: now(), learner_text: shown, quiet: Boolean(button), words: graded?.[0] === "speaking" ? heard.words : null, spoken: Boolean(heard), sent, reply, help: [] });
+    add(d, "turns", { session_id: id, created_at: now(), learner_text: shown, quiet: Boolean(button), words: graded?.[0] === "speaking" ? heard.words : null, spoken: Boolean(heard), unclear: heard && !graded ? unclear(heard) : [], sent, reply, help: [] });
     logErrors(d, reply.corrections, skill, id, own);
     for (const w of sounds) hearSound(d, w);
     markDay(d);
@@ -224,6 +237,15 @@ export async function send(id, { text = "", heard, button, answers }) {
     return graded && s.mode !== "meeting" ? record(d, id, graded[0], s.mode, graded[1], help) : null;
   });
 }
+
+// The recogniser misheard, so the correction goes, and the mistake with it unless it was made before.
+export const notSaid = (turn_id, c) => save((d) => {
+  const turn = find(d, "turns", turn_id), seen = d.errors.find((e) => e.original === c.original.trim() && e.correction === c.corrected.trim());
+  turn.reply.corrections = turn.reply.corrections.filter((x) => x.original !== c.original || x.corrected !== c.corrected);
+  if (seen && --seen.times_seen < 1) d.errors = d.errors.filter((e) => e !== seen);
+  tellLater(d, turn.session_id, `[The recogniser misheard: the learner did not say "${c.original}". Do not bring it up again.]`);
+});
+export const removeMistake = (id) => save((d) => (d.errors = d.errors.filter((e) => e.id !== id)));
 
 function hearSound(d, w) {
   for (const sound of SOUNDS.filter((x) => x.in_word.test(normalise(w.word)))) {
@@ -305,6 +327,27 @@ export async function plan(id) {
 
 /* ---- the end ---- */
 
+// Said enough for there to be something worth keeping.
+const spokeEnough = (s) => turnsOf(s.id).filter((t) => t.learner_text !== null && !t.quiet).length >= 2;
+export const withoutCards = () => db().sessions.filter((s) => LIVE.includes(s.mode) && s.ended_at && !s.data.cards && spokeEnough(s)).slice(-5);
+
+// Phrases from one lesson that are worth a flashcard, each in a sentence of its own.
+export async function pickCards(id) {
+  const turns = turnsOf(id), have = db().cards.map((c) => c.pt).slice(-150);
+  const made = await ask("cards", {
+    system: [PROMPTS.cards, session(id).data.system], schema: SHAPES.cards,
+    messages: [
+      transcript(id),
+      `Corrections made:\n${turns.flatMap((t) => t.reply.corrections).map((c) => `- ${c.original} → ${c.corrected}: ${c.reason_en}`).join("\n") || "None."}`,
+      `Already on a card, so leave these out: ${have.join("; ") || "nothing yet"}`,
+    ].join("\n\n"),
+  });
+  const known = new Set(have.map(normalise));
+  return save((d) => {
+    find(d, "sessions", id).data.cards = made.cards.filter((c) => c.used.trim() && c.example.toLowerCase().includes(c.used.toLowerCase()) && !known.has(normalise(c.pt))).slice(0, 8);
+  });
+}
+
 const transcript = (id) => turnsOf(id).map((t) => [
   t.learner_text !== null && `Learner: ${t.sent.replace(/\[plan\][\s\S]*?Scene to act out at the end:.*\n*/, "")}`,
   `Tutor: ${t.reply.say.map((p) => p.text).join(" ")}${t.reply.target_pt ? ` [${t.reply.ask}: ${t.reply.target_pt}]` : ""}`,
@@ -315,6 +358,7 @@ export async function finish(id) {
   if (s.ended_at) return;
   const said = turnsOf(id).filter((t) => t.learner_text !== null && !t.quiet).length;
   let made = null, problem = "";
+  const picking = spokeEnough(s) && pickCards(id).catch(() => {}); // the Flashcards page offers to try again
   if (mode === "meeting" && said >= 2) {
     made = await ask("assess", { system: [PROMPTS.assess], schema: SHAPES.assess, messages: transcript(id) }); // without this the first lesson would not fit, so a failure is shown
   } else if (mode !== "meeting" && said >= 3) {
@@ -328,6 +372,7 @@ export async function finish(id) {
       problem = `Your tutor's notes are missing: ${error.message}`; // the corrections and words are already saved
     }
   }
+  await picking;
   await save((d) => {
     const mine = find(d, "sessions", id);
     mine.ended_at = now();

@@ -1,7 +1,8 @@
 // Building blocks for the pages.
 import { decide, waiting } from "./cards.js";
+import { LISTENING } from "./config.js";
 import { db, save } from "./store.js";
-import { canListen, say, startListening } from "./speech.js";
+import { canListen, say, startListening, watchSpeech } from "./speech.js";
 
 // Builds an element. Text always goes in as text, never as markup.
 export function el(tag, props = {}, ...children) {
@@ -71,92 +72,118 @@ export const field = (label, control, note) => el("div", { className: "field" },
 
 /* ---- microphone ---- */
 
-let activeMic = null;
+let current = null; // the microphone on the page
 export function stopMic() {
-  activeMic?.cancel();
-  activeMic = null;
+  current?.drop();
+  current = null;
 }
 
-// Hold it to talk, or press once to start and again to stop. Works from the keyboard too.
-// `options` is asked each time, so the language can change without drawing the button again.
+// The tutor and the learner take turns: speech switches the microphone off, and its end gives the learner the floor.
+let floor;
+watchSpeech((on) => {
+  document.getElementById("stop").hidden = !on;
+  clearTimeout(floor);
+  if (on) current?.pause();
+  else floor = setTimeout(() => current?.yourTurn(), 200);
+});
+document.addEventListener("visibilitychange", () => document.hidden && current?.rest());
+
+// The microphone button. Hands-free, it opens by itself after the tutor speaks and closes when the learner pauses.
+// Pressing it starts a turn, or ends one at once. `options` is asked at every turn.
 export function mic(onHeard, options) {
   if (!canListen()) {
     return el("p", { className: "small soft" }, "This browser can't hear you. Use Microsoft Edge, or ", link("#/settings", "connect Azure Speech"), ".");
   }
-  const label = el("span", {}, "Hold to talk"), status = statusLine();
-  let state = "idle", recording, pressedAt = 0, limit;
+  const label = el("span", {}), status = statusLine();
+  let state, recording, wanted = false, misses = 0;
   const set = (next, text = "", error = false) => {
     state = next;
     talk.className = `mic ${next}`;
     talk.disabled = next === "busy";
-    label.textContent = { idle: "Hold to talk", starting: "One moment…", on: "Listening…", busy: "Checking…" }[next];
+    label.textContent = { idle: "Press to talk", starting: "One moment…", on: "Listening, go ahead…", hearing: "I hear you. Pause when you finish", busy: "Checking…" }[next];
     status.className = `status ${error ? "error" : ""}`;
     status.textContent = text;
   };
   async function begin() {
-    if (state !== "idle") return;
-    stopMic();
+    if (state !== "idle" || !talk.isConnected) return;
     set("starting");
+    const mine = {}, { reference, expect } = options();
+    recording = mine;
     try {
-      recording = await startListening(options());
-    } catch (error) {
-      return set("idle", error.message, true);
-    }
-    if (!talk.isConnected) return recording.cancel();
-    activeMic = recording;
-    set("on", pressedAt ? "Let go when you finish." : "Press again when you finish.");
-    limit = setTimeout(finish, 28000); // the longest recording that can be scored is 30 seconds
-  }
-  async function finish() {
-    if (state !== "on") return;
-    clearTimeout(limit);
-    activeMic = null;
-    set("busy");
-    try {
-      const heard = await recording.stop();
+      const turn = await startListening({
+        reference, expect, quiet: reference ? LISTENING.quiet_repeat : db().settings.quiet || LISTENING.quiet, onVoice: () => recording === mine && set("hearing"),
+        onEnd: () => recording === mine && set("busy"),
+      });
+      if (recording !== mine || !talk.isConnected) return turn.cancel();
+      Object.assign(mine, turn);
+      set("on");
+      const heard = await turn.heard;
+      if (recording !== mine) return;
+      recording = null;
+      if (!heard) {
+        wanted = false;
+        return set("idle", "I stopped listening. Press the button when you want to talk.");
+      }
+      misses = 0;
       set("idle");
       await onHeard(heard);
     } catch (error) {
+      if (recording !== mine) return;
+      recording = null;
       set("idle", error.message, true);
+      if (error.nothing && wanted && ++misses < 3) begin(); // a cough or a door
     }
   }
-  const release = () => {
-    const held = pressedAt && Date.now() - pressedAt > 400;
-    pressedAt = 0;
-    if (state === "on" && held) finish();
-    else if (state === "on") status.textContent = "Press again when you finish.";
+  const pause = () => {
+    if (!recording || state === "busy") return; // the microphone is already closed; what was said still counts
+    drop();
+    set("idle");
   };
-  const talk = el("button", {
-    type: "button", className: "mic idle",
-    onpointerdown: (e) => {
-      if (e.button) return;
-      talk.setPointerCapture?.(e.pointerId);
-      if (state === "on") return finish();
-      pressedAt = Date.now();
-      begin();
+  const drop = () => {
+    recording?.cancel?.();
+    recording = null;
+  };
+  const talk = el("button", { type: "button", onclick: () => {
+    if (state !== "idle") return recording?.stop?.();
+    wanted = db().settings.handsfree;
+    begin();
+  } }, icon("mic", 20), label);
+  set("idle");
+  current = {
+    pause, drop,
+    rest() {
+      wanted = false;
+      pause();
     },
-    onpointerup: release, onpointercancel: release,
-    oncontextmenu: (e) => e.preventDefault(),
-    onclick: (e) => { if (!e.detail) (state === "on" ? finish : begin)(); }, // from the keyboard
-  }, icon("mic", 20), label);
+    yourTurn: () => wanted && begin(),
+    // The tutor has just said something new, so the learner is next.
+    expect: () => (wanted = db().settings.handsfree),
+  };
   return el("div", { className: "mic-area" }, talk, status);
 }
+export const micNext = () => current?.expect();
+export const micNow = () => current?.yourTurn();
+export const micRest = () => current?.rest();
 
 /* ---- shared panels ---- */
 
-export const words = (list) => el("ul", { className: "words" }, list.map((w) => el("li", {},
-  listen([w.pt, "pt"], [w.example_pt, "pt"]), pt(w.pt, "b"), ` ${w.en}`, w.example_pt && pt(w.example_pt, "div", "small soft"))));
+export const fix = (c, extra) => el("div", { className: "fix" }, listen([c.corrected, "pt"], [c.reason_en]),
+  el("span", { lang: "pt-BR" }, el("del", {}, c.original), " ", el("ins", {}, c.corrected)), el("p", { className: "small" }, c.reason_en), extra);
 
-export const fix = (c) => el("div", { className: "fix" }, listen([c.corrected, "pt"], [c.reason_en]),
-  el("span", { lang: "pt-BR" }, el("del", {}, c.original), " ", el("ins", {}, c.corrected)), el("p", { className: "small" }, c.reason_en));
+// A phrase the way it is learned best: in a sentence, with what the sentence means.
+export const phraseCard = (c) => [el("div", {}, pt(c.pt, "b"), ` ${c.en}`), el("div", { lang: "pt-BR", className: "example" }, marked(c.example, c.used)), el("div", { className: "soft" }, c.example_en), c.note && el("div", { className: "small soft" }, c.note)];
+export function marked(sentence, used) {
+  const at = sentence.toLowerCase().indexOf(used.toLowerCase());
+  return at < 0 ? sentence : [sentence.slice(0, at), el("mark", {}, sentence.slice(at, at + used.length)), sentence.slice(at + used.length)];
+}
 
-// New words and mistakes to approve as flashcards. Nothing is shown when there are none.
+// Cards the tutor picked, for the learner to approve. Nothing is shown when there are none.
 export function cardPicker(session_id, done) {
-  const list = waiting(session_id).slice(0, 30);
+  const list = waiting(session_id).slice(0, 24);
   if (!list.length) return null;
   const ticks = list.map((item, i) => el("input", { type: "checkbox", id: `pick${i}`, checked: true }));
-  const place = box("Keep these as flashcards?", soft("Untick anything you don't want."),
-    el("ul", { className: "picks" }, list.map((item, i) => el("li", {}, ticks[i], el("label", { htmlFor: `pick${i}` }, pt(item.pt, "b"), " ", el("span", { className: "small" }, item.en))))),
+  const place = box("Keep these as flashcards?", soft("Your tutor picked them from what you talked about. Untick anything you don't want."),
+    el("ul", { className: "picks" }, list.map((item, i) => el("li", {}, ticks[i], el("label", { htmlFor: `pick${i}` }, phraseCard(item)), listen([item.example, "pt"])))),
     button("Add ticked cards", () => run(place, "Saving…", async () => {
       const chosen = list.filter((_, i) => ticks[i].checked);
       await decide(chosen, list.filter((_, i) => !ticks[i].checked));

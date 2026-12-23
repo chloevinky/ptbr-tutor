@@ -1,6 +1,6 @@
 // Speaking and listening. With an Azure key, Azure's Brazilian voices and pronunciation scoring;
 // without one, the voice and speech recognition built into the browser.
-import { AZURE_FREE, ENGLISH, MEETING_SPEED, PORTUGUESE } from "./config.js";
+import { AZURE_FREE, ENGLISH, LISTENING, MEETING_SPEED, PORTUGUESE } from "./config.js";
 import { level } from "./levels.js";
 import { db, save, today } from "./store.js";
 
@@ -73,7 +73,7 @@ export const voiceName = (id) => id.replace(/^pt-BR-|(Multilingual)?Neural$/g, "
 
 /* ---- which language is this text in? ---- */
 
-function language(text, fallback = "pt") {
+export function language(text, fallback = "pt") {
   let pt = 0, en = 0;
   for (const w of text.replaceAll("’", "'").toLowerCase().match(/\p{L}+(?:'\p{L}+)?/gu) || []) {
     pt += PORTUGUESE.has(w) + 2 * /[ãõáéíóúâêôàç]/.test(w);
@@ -253,82 +253,179 @@ function wav(samples) {
   return new Blob([out], { type: "audio/wav" });
 }
 
-async function toWav(blob) {
+// The part of a recording between two times, in the form Azure wants. Silence would use up the free allowance.
+async function toWav(blob, from, to) {
   const context = new AudioContext();
   let sound;
   try {
     sound = await context.decodeAudioData(await blob.arrayBuffer());
   } catch {
-    throw new Error("Nothing was recorded. Hold the button a little longer.");
+    throw nothing();
   } finally {
     context.close();
   }
-  if (sound.duration < 0.3) throw new Error("That was too short. Hold the button while you speak.");
-  const offline = new OfflineAudioContext(1, Math.ceil(sound.duration * 16000), 16000);
+  const start = Math.min(from, sound.duration), length = Math.min(to, sound.duration) - start;
+  if (length < 0.2) throw nothing();
+  const offline = new OfflineAudioContext(1, Math.ceil(length * 16000), 16000);
   const source = offline.createBufferSource();
   source.buffer = sound;
   source.connect(offline.destination);
-  source.start();
-  return [wav((await offline.startRendering()).getChannelData(0)), sound.duration];
+  source.start(0, start, length);
+  return [wav((await offline.startRendering()).getChannelData(0)), length];
 }
 
-const nothing = () => new Error("I didn't catch any words. Try again, a little louder and closer to the microphone.");
+const wordsOf = (best) => {
+  const part = (w, name) => w[name] ?? w.PronunciationAssessment?.[name];
+  return (best.Words || []).filter((w) => part(w, "ErrorType") !== "Insertion").map((w) => {
+    const missed = part(w, "ErrorType") === "Omission";
+    return { word: w.Word, score: missed ? 0 : Math.round(part(w, "AccuracyScore") ?? 0), missed };
+  });
+};
 
-async function azureHear(blob, lang, reference) {
-  const [audio, seconds] = await toWav(blob);
+// One recording heard in one language. With `reference`, each word is scored against how it should sound.
+async function recognise([audio, seconds], lang, reference) {
   const headers = { "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000", Accept: "application/json" };
   if (reference) {
     const settings = JSON.stringify({ ReferenceText: reference, GradingSystem: "HundredMark", Granularity: "Phoneme", Dimension: "Comprehensive", EnableMiscue: "True" });
     headers["Pronunciation-Assessment"] = btoa(String.fromCharCode(...new TextEncoder().encode(settings)));
   }
-  const response = await azure(`${host("stt")}/speech/recognition/conversation/cognitiveservices/v1?language=${lang}&format=detailed&profanity=raw`,
+  const response = await azure(`${host("stt")}/speech/recognition/conversation/cognitiveservices/v1?language=${lang === "en" ? "en-US" : "pt-BR"}&format=detailed&profanity=raw`,
     { method: "POST", headers, body: audio });
   await countAzure("seconds", seconds);
-  const best = (await response.json()).NBest?.[0];
-  if (!best || !(best.Display || best.Lexical)) throw nothing();
-  const heard = { text: best.Display || best.Lexical };
-  if (!reference) return heard;
-  const score = (w) => w.AccuracyScore ?? w.PronunciationAssessment?.AccuracyScore ?? 0;
-  const error = (w) => w.ErrorType ?? w.PronunciationAssessment?.ErrorType ?? "None";
-  heard.score = Math.round(best.PronScore ?? best.PronunciationAssessment?.PronScore ?? score(best));
-  heard.words = (best.Words || []).filter((w) => error(w) !== "Insertion")
-    .map((w) => ({ word: w.Word, score: error(w) === "Omission" ? 0 : Math.round(score(w)), missed: error(w) === "Omission" }));
+  const list = ((await response.json()).NBest || []).filter((b) => b.Display || b.Lexical);
+  return list.length ? list : null;
+}
+
+const textOf = (best) => best.Display || best.Lexical;
+
+// Azure hears one language at a time, so both are tried and the one that fits better wins.
+async function hearEither(audio, expect) {
+  const tries = await Promise.allSettled(["pt", "en"].map((lang) => recognise(audio, lang)));
+  if (tries.every((t) => t.status === "rejected")) throw tries[0].reason;
+  const found = tries.flatMap(({ value }, i) => {
+    if (!value) return [];
+    const lang = ["pt", "en"][i], looks = language(textOf(value[0]), "");
+    return { lang, list: value, fit: (value[0].Confidence ?? 0.5) + (looks === lang ? 0.3 : looks ? -0.3 : 0) + (lang === expect ? 0.05 : 0) };
+  }).sort((a, b) => b.fit - a.fit);
+  if (!found.length) throw nothing();
+  const [best, other] = found, text = textOf(best.list[0]);
+  return {
+    text, lang: best.lang,
+    maybe: [...new Set([...best.list.slice(1, 4), ...(other && best.fit - other.fit < 0.2 ? [other.list[0]] : [])].map(textOf))].filter((t) => t !== text),
+  };
+}
+
+async function azureHear(audio, { expect, reference }) {
+  if (reference) {
+    const best = (await recognise(audio, "pt", reference))?.[0];
+    if (!best) throw nothing();
+    return { text: textOf(best), lang: "pt", words: wordsOf(best), score: Math.round(best.PronScore ?? best.PronunciationAssessment?.PronScore ?? 0) };
+  }
+  const heard = await hearEither(audio, expect);
+  // Recognisers write what was probably meant. Scoring the sound against that text shows the words that were not clear.
+  if (heard.lang === "pt" && heard.text.split(/\s+/).length >= 3 && audio[1] < LISTENING.longest_scored) {
+    const scored = await recognise(audio, "pt", heard.text).catch(() => null);
+    if (scored) heard.words = wordsOf(scored[0]).filter((w) => !w.missed);
+  }
   return heard;
 }
 
+const nothing = () => Object.assign(new Error("I didn't catch any words. Try again, a little closer to the microphone."), { nothing: true });
 const microphoneError = (error) => new Error(error?.name === "NotFoundError" ? "No microphone was found."
   : "The microphone is blocked. Allow it for this page in your browser, then try again.");
 
-async function azureStart(lang, reference) {
-  let stream;
+// The microphone stays open during a lesson, so the browser asks once and no first word is lost. Nothing is recorded
+// or sent until it is the learner's turn.
+let ear = null;
+async function openEar() {
+  if (ear?.stream.active) {
+    await ear.context.resume();
+    return ear;
+  }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    const context = new AudioContext(), meter = context.createAnalyser();
+    meter.fftSize = 2048;
+    context.createMediaStreamSource(stream).connect(meter);
+    ear = { stream, context, meter };
   } catch (error) {
     throw microphoneError(error);
   }
-  const recorder = new MediaRecorder(stream), chunks = [];
-  recorder.ondataavailable = (e) => chunks.push(e.data);
-  const stopped = new Promise((resolve) => (recorder.onstop = resolve));
-  recorder.start();
-  const end = async () => {
-    if (recorder.state !== "inactive") recorder.stop();
-    await stopped;
-    stream.getTracks().forEach((t) => t.stop());
-  };
-  return {
-    stop: async () => {
-      await end();
-      return azureHear(new Blob(chunks, { type: recorder.mimeType }), lang, reference);
-    },
-    cancel: end,
+  return ear;
+}
+export function closeEar() {
+  ear?.stream.getTracks().forEach((t) => t.stop());
+  ear?.context.close();
+  ear = null;
+}
+
+// Tells a voice from the background. Speech has short gaps in it and a fan does not, so the quietest moment of the
+// last two seconds shows how loud the background is.
+function voiceDetector() {
+  const recent = [];
+  let loud = 0;
+  return (level) => {
+    recent.push(level);
+    if (recent.length > 40) recent.shift();
+    const line = Math.max(0.008, Math.min(...recent) * 3);
+    loud = level > line ? loud + 1 : 0;
+    return loud >= 3; // about a tenth of a second, so a click is not a voice
   };
 }
 
-function browserStart(lang) {
+async function azureStart({ expect, reference, quiet, onVoice, onEnd }) {
+  const { stream, meter } = await openEar(), recorder = new MediaRecorder(stream), chunks = [];
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  const stopped = new Promise((resolve) => (recorder.onstop = resolve));
+  recorder.start();
+  const began = performance.now(), samples = new Float32Array(meter.fftSize), hears = voiceDetector();
+  const longest = reference ? LISTENING.longest_scored : LISTENING.longest;
+  let first = null, last = 0, watch, end;
+  const decided = new Promise((resolve) => (end = (why) => {
+    clearInterval(watch);
+    if (recorder.state !== "inactive") recorder.stop();
+    resolve(why);
+  }));
+  watch = setInterval(() => {
+    meter.getFloatTimeDomainData(samples);
+    const at = (performance.now() - began) / 1000;
+    if (hears(Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length))) {
+      if (first === null) onVoice();
+      first ??= at;
+      last = at;
+    }
+    if (first === null ? at > LISTENING.idle : at - last > quiet || at - first > longest) end(first === null ? "idle" : "done");
+  }, 50);
+  const heard = decided.then(async (why) => {
+    await stopped;
+    if (why !== "done") return null;
+    onEnd();
+    // Stopped by hand before any voice was noticed: send all of it, since it may have been a quiet one.
+    const [from, to] = first === null ? [0, longest] : [Math.max(0, first - 0.5), last + 0.4];
+    return azureHear(await toWav(new Blob(chunks, { type: recorder.mimeType }), from, to), { expect, reference });
+  });
+  return { heard, stop: () => end("done"), cancel: () => end("cancel") };
+}
+
+// The browser's recogniser ends a "sentence" at every pause, so its full stops and capitals mean nothing.
+const joinPieces = (list) => (list.length < 2 ? list.join("") : list.map((t, i) => {
+  const piece = t.replace(/[.?!…]+$/, "");
+  return i && !/^I\b/.test(piece) ? piece[0].toLowerCase() + piece.slice(1) : piece;
+}).join(" "));
+
+async function browserStart({ expect, quiet, onVoice, onEnd }) {
   const r = new Recogniser();
-  Object.assign(r, { lang, continuous: !/Android/i.test(navigator.userAgent), interimResults: true });
-  let text = "", problem;
-  r.onresult = (e) => (text = [...e.results].map((result) => result[0].transcript.trim()).join(" "));
+  Object.assign(r, { lang: expect === "en" ? "en-US" : "pt-BR", continuous: !/Android/i.test(navigator.userAgent), interimResults: true });
+  let pieces = [], problem, timer, canceled = false;
+  const wait = (seconds) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => r.stop(), seconds * 1000);
+  };
+  r.onresult = (e) => {
+    if (!pieces.length) onVoice();
+    pieces = [...e.results].map((result) => result[0].transcript.trim()).filter(Boolean);
+    wait(quiet);
+  };
   r.onerror = (e) => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") problem = microphoneError();
     else if (e.error === "audio-capture") problem = microphoneError({ name: "NotFoundError" });
@@ -336,22 +433,25 @@ function browserStart(lang) {
   };
   const ended = new Promise((resolve) => (r.onend = resolve));
   r.start();
-  return {
-    stop: async () => {
-      r.stop();
-      await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 4000))]);
-      if (problem) throw problem;
-      if (!text.trim()) throw nothing();
-      return { text: text.trim() };
-    },
-    cancel: async () => r.abort(),
-  };
+  wait(LISTENING.idle);
+  const heard = ended.then(() => {
+    clearTimeout(timer);
+    if (canceled) return null;
+    onEnd();
+    if (problem) throw problem;
+    return pieces.length ? { text: joinPieces(pieces), lang: expect } : null;
+  });
+  return { heard, stop: () => r.stop(), cancel: () => { canceled = true; r.abort(); } };
 }
 
-// Starts recording. `stop()` gives { text } and, with Azure, { score, words } when `reference` is set.
-export async function startListening({ lang = "pt-BR", reference = "" } = {}) {
+// With Azure the learner can answer in either language without saying which.
+export const hearsBoth = () => azureFor("seconds");
+
+// Listens for one turn, which ends when the learner has been quiet for `quiet` seconds. `heard` gives { text, lang },
+// and with Azure also `words` with scores and `maybe` with other readings. It gives null when nobody spoke.
+export async function startListening({ expect = "pt", reference = "", quiet = LISTENING.quiet, onVoice = () => {}, onEnd = () => {} } = {}) {
   hush();
-  if (azureFor("seconds")) return azureStart(lang, reference);
-  if (Recogniser) return browserStart(lang);
+  if (azureFor("seconds")) return azureStart({ expect, reference, quiet, onVoice, onEnd });
+  if (Recogniser) return browserStart({ expect: reference ? "pt" : expect, quiet, onVoice, onEnd });
   throw new Error("This browser cannot turn speech into text. Open the page in Microsoft Edge, or connect Azure Speech in Settings.");
 }

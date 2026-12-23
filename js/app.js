@@ -4,10 +4,10 @@ import { hasKey, setKey, spend } from "./claude.js";
 import { AZURE_FREE, BANDS, SKILLS } from "./config.js";
 import { GRAMMAR, SOUNDS } from "./content.js";
 import { level } from "./levels.js";
-import { azureRegion, azureUse, azureVoices, browserVoices, hasAzure, hush, pickVoice, setAzure, voiceName, watchSpeech } from "./speech.js";
+import { azureRegion, azureUse, azureVoices, browserVoices, canListen, closeEar, hasAzure, hearsBoth, hush, pickVoice, setAzure, voiceName } from "./speech.js";
 import { backup, bandFor, db, erase, open, reload, restore, save, streak, today } from "./store.js";
 import * as tutor from "./tutor.js";
-import { box, button, capital, cardPicker, date, el, field, fix, icon, link, listen, meter, mic, plural, pt, read, run, setting, soft, speedPicker, statusLine, stopMic, table, toast, words } from "./ui.js";
+import { box, button, capital, cardPicker, date, el, field, fix, icon, link, listen, marked, meter, mic, micNext, micNow, micRest, phraseCard, plural, pt, read, run, setting, soft, speedPicker, statusLine, stopMic, table, toast } from "./ui.js";
 
 const main = document.getElementById("main");
 const NAV = { "": "Lesson", cards: "Flashcards", progress: "Progress", settings: "Settings" };
@@ -43,7 +43,11 @@ const spokenWords = (list) => el("p", { className: "marks", lang: "pt-BR" }, lis
 function exchange(s, t) {
   const { reply } = t, own = t.learner_text !== null && el("div", { className: `me ${t.quiet ? "quiet" : ""}` },
     t.words ? spokenWords(t.words) : el("p", {}, t.learner_text),
-    (!reply.held || s.ended_at) && reply.corrections.map(fix));
+    t.unclear?.length > 0 && el("p", { className: "small unclear" }, "Not clear: ", t.unclear.map((w) => [listen([w, "pt"]), pt(w, "b"), " "])),
+    (!reply.held || s.ended_at) && reply.corrections.map((c) => fix(c, t.spoken && !s.ended_at && button("I didn't say that", async (e) => {
+      await tutor.notSaid(t.id, c);
+      e.target.closest(".fix").remove();
+    }, "plain small"))));
   return [own, el("div", { className: "tutor" }, listen(...aloud({ ...s, data: { ...s.data, sheet: reply.sheet } }, reply)), speech(reply.say),
     s.ended_at && reply.target_pt && pt(reply.target_pt, "p", "pt"))];
 }
@@ -82,7 +86,10 @@ function desk(s) {
 
   const input = el("textarea", {
     id: "message", rows: 2, maxLength: 6000, placeholder: "Type your answer, or ask anything", ariaLabel: "Your message", value: draft.id === id ? draft.text : "",
-    oninput: () => (draft = { id, text: input.value }),
+    oninput: () => {
+      draft = { id, text: input.value };
+      micRest(); // typing now, so nobody is talking
+    },
     onkeydown: (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -102,6 +109,12 @@ function desk(s) {
       for (const b of languages.children) b.ariaPressed = String(b === e.currentTarget);
     } }, name)));
   const repeating = reply.ask === "repeat";
+  const free = el("input", { type: "checkbox", id: "handsfree", checked: db().settings.handsfree, onchange: async () => {
+    await setting("handsfree", free.checked);
+    if (!free.checked) return micRest();
+    micNext();
+    micNow();
+  } });
 
   const task = repeating ? el("div", { className: "task" }, el("span", {}, "Say this"), pt(reply.target_pt, "b"), listen([reply.target_pt, "pt"]))
     : reply.ask === "listen" ? el("div", { className: "task" }, el("span", {}, "Listen, then answer"), button("Play it again", () => {
@@ -113,8 +126,8 @@ function desk(s) {
   const composer = !ended && el("div", { className: "composer" },
     data.over ? el("div", { className: "task" }, el("span", {}, "That's the end of the lesson."), button("See my notes", () => finish(id), "main")) : task,
     el("div", { className: "speak" },
-      mic((heard) => send({ heard }, repeating ? "" : heard.text), () => (repeating ? { reference: reply.target_pt } : { lang: language === "en" ? "en-US" : "pt-BR" })),
-      !repeating && languages),
+      mic((heard) => send({ heard }, repeating ? "" : heard.text), () => (repeating ? { reference: reply.target_pt } : { expect: language })),
+      canListen() && el("label", { className: "check", htmlFor: "handsfree" }, free, " Hands-free"), !repeating && canListen() && !hearsBoth() && languages),
     el("div", { className: "type" }, input, button("Send", say, "main")),
     el("div", { className: "helps" }, button("Repeat", () => again("repeat")), button("Slower", () => again("slower", { slower: true })),
       button("In English", () => send({ button: "english" })), button("I'm stuck", () => send({ button: "stuck" }))),
@@ -130,7 +143,11 @@ function desk(s) {
   main.classList.toggle("no-paper", !ended && !data.sheets.length && !turns.some((t) => t.reply.jot.length));
   requestAnimationFrame(toEnd);
   paperPlace.querySelector(".here")?.scrollIntoView({ block: "nearest" });
-  if (speakNext && db().settings.autoplay && !ended) read(aloud(s, reply));
+  if (speakNext && !ended) {
+    if (reply.ask !== "sheet" && !data.over) micNext(); // it opens when the tutor has finished talking
+    if (db().settings.autoplay) read(aloud(s, reply));
+    else micNow();
+  }
   speakNext = false;
 }
 
@@ -160,7 +177,7 @@ function papers(s, { hand, redraw: turnTo }) {
   const tab = (n, name) => el("button", { type: "button", ariaPressed: String(n === current), onclick: () => { viewing = n; turnTo(); } }, name);
   const tabs = seen.length + ended > 1 && el("div", { className: "sheets" }, ended && tab(-1, "Notes"), seen.map((n) => tab(n, data.sheets[n - 1].title)));
   return [tabs,
-    sheet ? paper(s, sheet, current, hand) : ended ? notes(s) : el("div", { className: "paper blank" }, soft(data.sheets.length ? "The papers are put away. Just talk." : "Your tutor will put papers here.")),
+    sheet ? paper(s, sheet, current, hand) : ended ? notes(s) : !jots.length && el("div", { className: "paper blank" }, soft(data.sheets.length ? "The papers are put away. Just talk." : "Your tutor will put papers here.")),
     jots.length > 0 && el("aside", { className: "jots" }, el("h2", {}, "Your tutor's notes"), el("ul", {}, jots.map((j) => el("li", {}, listen([j.pt, "pt"]), pt(j.pt, "b"), " ", el("span", { className: "soft" }, j.en))))),
   ].filter(Boolean);
 }
@@ -211,11 +228,11 @@ function paper(s, sheet, number, hand) {
 
 // What the learner takes home: the write-up, the corrections, and words to keep.
 function notes(s) {
-  const turns = tutor.turnsOf(s.id), fixes = turns.flatMap((t) => t.reply.corrections), found = [...new Map(turns.flatMap((t) => t.reply.new_vocab).map((w) => [w.pt, w])).values()];
+  const turns = tutor.turnsOf(s.id), fixes = turns.flatMap((t) => t.reply.corrections);
   return el("article", { className: "paper" }, el("h2", {}, "Lesson notes"), el("p", { className: "small soft" }, date(s.started_at)),
     s.data.note ? [el("p", {}, listen([s.data.note]), s.data.note), s.data.next && el("p", {}, el("b", {}, "Next time: "), s.data.next)] : soft("Too short for a write-up this time."),
     cardPicker(s.id, () => redraw(s.id)),
-    fixes.length > 0 && [el("h3", {}, "Corrections"), fixes.map(fix)], found.length > 0 && [el("h3", {}, "New words"), words(found)]);
+    fixes.length > 0 && [el("h3", {}, "Corrections"), fixes.map((c) => fix(c))]);
 }
 
 /* ---- sitting down ---- */
@@ -249,7 +266,7 @@ function home() {
     last.session_id && el("p", {}, link(`#/session/${last.session_id}`, "Open those notes")),
   ] : [el("h2", {}, "How a lesson works"), el("ul", { className: "how" },
     el("li", {}, "Your tutor talks to you and leads the lesson."), el("li", {}, "Papers appear here, and you go through them together."),
-    el("li", {}, "Hold the microphone button to answer, or type."), el("li", {}, "Ask anything at any time, in English or Portuguese."), el("li", {}, "Leave whenever you like. The lesson waits for you."))])));
+    el("li", {}, "When your tutor stops talking, just answer. Pause when you finish. You can also type."), el("li", {}, "Ask anything at any time, in English or Portuguese."), el("li", {}, "Leave whenever you like. The lesson waits for you."))])));
 }
 
 // Draws a session again after a change, unless the learner has moved to another page.
@@ -270,7 +287,8 @@ function cards() {
   const ready = due(), card = ready[0], all = db().cards, scope = el("div", { className: "flash" });
   if (card) {
     const toEnglish = card.kind === "word" && card.reps % 2 === 1; // each word is asked both ways in turn
-    const back = el("div", { hidden: true }, pt(card.pt, "p", "phrase"), card.kind === "word" ? [el("p", {}, card.en), card.example && pt(card.example, "p", "soft")] : el("p", {}, card.en), listen([card.pt, "pt"], [card.example, "pt"]),
+    const phrase = card.kind === "phrase", meaning = phrase && card.reps % 2 === 1; // a phrase is asked both ways in turn
+    const back = el("div", { hidden: true }, phrase ? [el("p", { className: "phrase", lang: "pt-BR" }, marked(card.example, card.used)), el("p", {}, card.example_en), el("p", {}, pt(card.pt, "b"), ` = ${card.en}`), card.note && soft(card.note)] : [pt(card.pt, "p", "phrase"), card.kind === "word" ? [el("p", {}, card.en), card.example && pt(card.example, "p", "soft")] : el("p", {}, card.en)], phrase ? listen([card.example, "pt"]) : listen([card.pt, "pt"], [card.example, "pt"]),
       el("div", { className: "row center" }, ["Again", "Hard", "Good", "Easy"].map((label, n) => {
         const days = nextInterval(card, n);
         return el("button", { type: "button", className: n === 2 ? "main" : "", onclick: () => run(scope, "", async () => { await review(card.id, n); if (location.hash === "#/cards") route(); }) },
@@ -278,17 +296,26 @@ function cards() {
       })));
     const flip = button("Show the answer", () => {
       flip.hidden = true;
+      if (phrase) scope.querySelector(".face").hidden = true; // the answer repeats the whole sentence
       back.hidden = false;
-      if (db().settings.autoplay) read([[card.pt, "pt"]]);
+      if (db().settings.autoplay) read([[phrase ? card.example : card.pt, "pt"]]);
     }, "main big");
-    scope.append(el("div", { className: "face" }, card.kind === "word" ? (toEnglish ? [pt(card.pt, "p", "phrase"), listen([card.pt, "pt"])] : [el("p", { className: "phrase" }, card.en), soft("How do you say it in Portuguese?")])
+    scope.append(el("div", { className: "face" }, meaning ? [el("p", { className: "phrase", lang: "pt-BR" }, marked(card.example, card.used)), listen([card.example, "pt"]), soft("What does this mean?")]
+      : phrase ? [el("p", {}, card.example_en), gapText(card.front), soft(`What goes in the gap? (${card.en})`)] : card.kind === "word" ? (toEnglish ? [pt(card.pt, "p", "phrase"), listen([card.pt, "pt"])] : [el("p", { className: "phrase" }, card.en), soft("How do you say it in Portuguese?")])
       : card.front ? [gapText(card.front), soft("What goes in the gap? Before, you put “", pt(card.wrong), "”.")] : [pt(card.wrong, "p", "phrase"), soft("What is wrong with this?")]), flip, back, statusLine());
   }
+  const earlier = tutor.withoutCards(), picker = box("From earlier lessons", el("p", {}, "Your tutor can go back through them and pick phrases worth a card. This costs less than a cent."),
+    button("Pick cards", () => run(picker, "Reading your earlier lessons…", async () => {
+      for (const s of earlier) await tutor.pickCards(s.id);
+      toast("Done.");
+      if (location.hash === "#/cards") route();
+    }), "main"), statusLine());
   show("Flashcards", el("div", { className: "two" },
-    el("div", {}, card ? box(`${plural(ready.length, "card")} to review`, scope) : box("Flashcards", el("p", {}, all.length ? "You're up to date. Cards come back just before you would forget them." : "Words and mistakes from your lessons become cards here.")),
+    el("div", {}, card ? box(`${plural(ready.length, "card")} to review`, scope) : box("Flashcards", el("p", {}, all.length ? "You're up to date. Cards come back just before you would forget them." : "At the end of a lesson your tutor picks a few phrases worth keeping. They appear here in a full sentence, with what it means.")),
+      earlier.length > 0 && picker,
       cardPicker(undefined, () => { if (location.hash === "#/cards") route(); })),
     el("div", {}, box("Your cards", el("p", {}, `${plural(all.length, "card")} in all.`), all.length > 0 && [button("Save for Anki", () => download("ptbr-tutor-anki.txt", ankiFile(), "text/plain")),
-      soft("In Anki, use File, then Import."), el("details", {}, el("summary", {}, "See them all"), el("ul", { className: "links" }, [...all].reverse().map((c) => el("li", {}, listen([c.pt, "pt"]), pt(c.pt, "b"), " ", button("Delete", async () => {
+      soft("In Anki, use File, then Import."), el("details", {}, el("summary", {}, "See them all"), el("ul", { className: "links" }, [...all].reverse().map((c) => el("li", {}, listen([c.pt, "pt"]), c.kind === "phrase" ? phraseCard(c) : pt(c.pt, "b"), " ", button("Delete", async () => {
         if (!confirm(`Delete the card “${c.pt}”?`)) return;
         await removeCard(c.id);
         route();
@@ -336,8 +363,8 @@ function progress() {
 function mistakes() {
   const rows = [...db().errors].sort((a, b) => b.last_seen.localeCompare(a.last_seen));
   show("Mistakes", progressTabs("#/mistakes"), box("Your mistakes", soft("Your tutor works these into new sentences until they stick."),
-    rows.length ? table(["Mistake", "Kind", "Why", "Seen"], rows.map((r) => [
-      el("div", { lang: "pt-BR" }, listen([r.correction, "pt"]), el("del", {}, r.original), " ", el("ins", {}, r.correction)), r.type, r.reason, `${r.times_seen}×`]), [3]) : el("p", {}, "None yet.")));
+    rows.length ? table(["Mistake", "Kind", "Why", "Seen", ""], rows.map((r) => [
+      el("div", { lang: "pt-BR" }, listen([r.correction, "pt"]), el("del", {}, r.original), " ", el("ins", {}, r.correction)), r.type, r.reason, `${r.times_seen}×`, button("Remove", async () => { await tutor.removeMistake(r.id); route(); }, "plain")]), [3]) : el("p", {}, "None yet.")));
 }
 
 function history() {
@@ -346,7 +373,7 @@ function history() {
     date(s.started_at), link(s.ended_at ? `#/session/${s.id}` : "#/", s.data.title), s.ended_at ? "Finished" : "Still open"])) : el("p", {}, "None yet.")));
 }
 
-const NAMES = { tutor: "Talking with your tutor", wrap: "Lesson notes", lesson: "Preparing lessons", assess: "Finding your level" };
+const NAMES = { tutor: "Talking with your tutor", wrap: "Lesson notes", cards: "Picking flashcards", lesson: "Preparing lessons", assess: "Finding your level" };
 
 function costs() {
   const { usage, settings: limits } = db(), spent = spend(), azure = azureUse(), days = new Map();
@@ -403,7 +430,7 @@ function keyForm(done) {
 
 function azureForm() {
   const key = el("input", { type: "password", id: "azure-key", autocomplete: "off", spellcheck: false }), region = el("input", { type: "text", id: "azure-region", value: azureRegion(), placeholder: "brazilsouth", spellcheck: false });
-  return el("div", {}, el("p", {}, hasAzure() ? "Connected. Your tutor uses Azure's voices and scores your pronunciation." : "Optional, and free for this much use. It adds more Brazilian voices and real pronunciation scores, and works in every browser."),
+  return el("div", {}, el("p", {}, hasAzure() ? "Connected. Your tutor uses Azure's voices and scores your pronunciation." : "Optional, and free for this much use. With it your tutor understands English and Portuguese without being told which, and hears which sounds are off. It also adds more Brazilian voices and works in every browser."),
     el("details", { open: !hasAzure() }, el("summary", {}, "How to get a key"), el("ol", {},
       el("li", {}, "Create a free account at ", el("a", { href: "https://azure.microsoft.com/free/", target: "_blank", rel: "noopener noreferrer" }, "azure.microsoft.com/free"), ". Microsoft asks for a card to check who you are."),
       el("li", {}, "In the ", el("a", { href: "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices", target: "_blank", rel: "noopener noreferrer" }, "Azure portal"), ", create a Speech resource. Any region works; note which one you choose."),
@@ -420,7 +447,9 @@ function azureForm() {
 
 function voiceSettings() {
   const { voice, autoplay: on } = db().settings, place = el("div", {}), auto = el("input", { type: "checkbox", id: "autoplay", checked: on, onchange: () => setting("autoplay", auto.checked) });
-  place.append(field("Speaking speed", speedPicker("speed-setting"), "Automatic follows your listening level."), el("p", {}, el("label", { className: "check", htmlFor: "autoplay" }, auto, " Read new text aloud by itself")));
+  const quiet = el("select", { id: "quiet", onchange: () => setting("quiet", Number(quiet.value)) }, [[1.2, "Short"], [0, "Normal, about 2 seconds"], [3.5, "Long"], [5, "Very long"]].map(([value, text]) => el("option", { value, selected: db().settings.quiet === value }, text)));
+  place.append(field("Speaking speed", speedPicker("speed-setting"), "Automatic follows your listening level."), el("p", {}, el("label", { className: "check", htmlFor: "autoplay" }, auto, " Read new text aloud by itself")),
+    field("How long a pause ends your turn", quiet, "In a lesson. Choose longer if you get cut off while thinking."));
   if (hasAzure()) {
     const names = azureVoices(), pick = el("select", { id: "voice", onchange: async () => { await setting("voice", pick.value); read([["Oi! Eu sou a voz do seu tutor.", "pt"]]); } },
       names.map((n) => el("option", { value: n, selected: n === voice || (!voice && n.includes("Francisca")) }, voiceName(n))));
@@ -522,6 +551,7 @@ async function route() {
       desk(s);
     } else (pages[path] || home)();
     if (moved) window.scrollTo(0, 0);
+    if (!main.querySelector(".mic")) closeEar();
   } catch (error) {
     main.dataset.view = "page";
     show("Problem", box("Something went wrong", el("p", { className: "error" }, error.message), link("#/", "Back to your lesson")));
@@ -529,8 +559,7 @@ async function route() {
 }
 
 const stop = document.getElementById("stop");
-watchSpeech((on) => (stop.hidden = !on));
-stop.addEventListener("click", hush);
+stop.addEventListener("click", hush); // then the microphone opens, so this also means "let me talk"
 window.addEventListener("hashchange", route);
 window.addEventListener("unhandledrejection", (e) => toast(e.reason?.message));
 
