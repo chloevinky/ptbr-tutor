@@ -1,5 +1,5 @@
-// Calls to Claude: one at a time, inside the spending caps, with every cost logged.
-import { API, MODEL, PRICE, TASKS } from "./config.js";
+// Calls to Claude: always inside the spending caps, with every cost logged.
+import { API, TASKS } from "./config.js";
 import { add, db, now, save, today } from "./store.js";
 
 export const hasKey = () => Boolean(localStorage.getItem("api_key"));
@@ -20,16 +20,18 @@ export function spend() {
   };
 }
 
-const costOf = (input, write, read, output, searches = 0) =>
-  (input * PRICE.input + write * PRICE.cache_write + read * PRICE.cache_read + output * PRICE.output) / 1e6 + searches * PRICE.search;
+const costOf = (price, input, write, read, output) =>
+  (input * price.input + write * price.cache_write + read * price.cache_read + output * price.output) / 1e6;
 
-function checkCaps(body, search) {
+let reserved = 0; // the most that requests still running could cost, so two at once cannot pass a cap on the same money
+
+function checkCaps(body, price) {
   // About 2.5 characters a token overestimates Portuguese and English; 500 covers overhead.
-  const tokens = Math.floor(JSON.stringify([body.system, body.messages, body.output_config]).length / 2.5) + 500 + (search ? API.search_tokens : 0);
-  const worst = costOf(0, tokens, 0, body.max_tokens, search ? API.searches : 0);
+  const tokens = Math.floor(JSON.stringify([body.system, body.messages, body.output_config]).length / 2.5) + 500;
+  const worst = costOf(price, 0, tokens, 0, body.max_tokens);
   const spent = spend(), { daily, monthly } = db().settings;
   for (const [label, used, cap] of [["daily", spent.today, daily], ["monthly", spent.month, monthly]]) {
-    if (used + worst > cap) {
+    if (used + reserved + worst > cap) {
       throw new Error(`Your ${label} limit of $${cap.toFixed(2)} stopped this. You have used $${used.toFixed(2)}, ` +
         `and it could have cost up to $${worst.toFixed(2)}. You can change the limit in Settings.`);
     }
@@ -74,41 +76,28 @@ async function send(body, onTimeout) {
   }
 }
 
-// One call at a time, so two requests cannot both pass the cap check on the same money.
-let queue = Promise.resolve();
-export function ask(...args) {
-  const result = queue.then(() => askNow(...args));
-  queue = result.catch(() => {});
-  return result;
-}
-
 // `system` is a list of texts, steadiest first; each is cached. `messages` is a string or a list of turns.
-async function askNow(task, { system, messages, schema, search = false }) {
+export async function ask(task, { system, messages, schema }) {
   if (!hasKey()) throw new Error("Add your Claude API key in Settings first.");
-  const { effort, max_tokens } = TASKS[task];
+  const { model, effort, max_tokens, ...price } = TASKS[task];
   const cache_control = { type: "ephemeral" };
   if (typeof messages === "string") messages = [{ role: "user", content: messages }];
   else messages = messages.map((m, i) => (i < messages.length - 1 ? m : { ...m, content: [{ type: "text", text: m.content, cache_control }] }));
   const body = {
-    model: MODEL, max_tokens, messages,
+    model, max_tokens, messages,
     system: system.map((text) => ({ type: "text", text, cache_control })),
     output_config: { effort, format: { type: "json_schema", schema } },
   };
-  if (search) {
-    body.tools = [{
-      type: "web_search_20260318", name: "web_search", max_uses: API.searches, response_inclusion: "excluded",
-      user_location: { type: "approximate", country: "BR", timezone: "America/Sao_Paulo" },
-    }];
-  }
+  const worst = checkCaps(body, price);
   let response;
-  for (let part = 0; part < 4; part++) {
-    const worst = checkCaps(body, search);
+  reserved += worst;
+  try {
     response = await send(body, () => log(task, { tokens_in: 0, tokens_out: 0, cache_read: 0 }, worst));
     const u = response.usage, write = u.cache_creation_input_tokens || 0, read = u.cache_read_input_tokens || 0;
     await log(task, { tokens_in: u.input_tokens + write + read, tokens_out: u.output_tokens, cache_read: read },
-      costOf(u.input_tokens, write, read, u.output_tokens, u.server_tool_use?.web_search_requests));
-    if (response.stop_reason !== "pause_turn") break;
-    body.messages = [...body.messages, { role: "assistant", content: response.content }]; // a long search carries on
+      costOf(price, u.input_tokens, write, read, u.output_tokens));
+  } finally {
+    reserved -= worst;
   }
   if (response.stop_reason === "refusal") throw new Error("Claude declined to answer that. Try putting it another way.");
   if (response.stop_reason !== "end_turn") throw new Error("Claude's answer was cut short. Please try again.");

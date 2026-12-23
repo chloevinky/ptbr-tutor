@@ -7,8 +7,8 @@ export const bandFor = (score) => BANDS[Math.min(Math.floor(score / 20), 4)];
 
 const fresh = () => ({
   version: 1, last_id: 0, learner: null,
-  settings: { daily: CAPS.daily, monthly: CAPS.monthly, voice: "", speed: 0, autoplay: true, hide_text: false },
-  sessions: [], turns: [], errors: [], vocab: [], events: [], usage: [], cards: [], lessons: [], notes: [],
+  settings: { daily: CAPS.daily, monthly: CAPS.monthly, voice: "", speed: 0, autoplay: true },
+  sessions: [], turns: [], errors: [], vocab: [], events: [], usage: [], cards: [], notes: [],
   sounds: {}, grammar: {}, days: {}, azure: { month: "", chars: 0, seconds: 0 },
   skills: SKILLS.map((skill) => {
     const score = LEVELS.seeds[skill];

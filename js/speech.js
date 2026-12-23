@@ -1,6 +1,6 @@
 // Speaking and listening. With an Azure key, Azure's Brazilian voices and pronunciation scoring;
 // without one, the voice and speech recognition built into the browser.
-import { AZURE_FREE, ENGLISH, PORTUGUESE } from "./config.js";
+import { AZURE_FREE, ENGLISH, MEETING_SPEED, PORTUGUESE } from "./config.js";
 import { level } from "./levels.js";
 import { db, save, today } from "./store.js";
 
@@ -120,7 +120,7 @@ export function hush() {
 
 const blocked = () => new Error("Your browser blocked the sound. Press Listen to hear it.");
 
-export function playUrl(url) {
+function playUrl(url) {
   return new Promise((resolve, reject) => {
     finish = resolve;
     player.onended = resolve;
@@ -206,10 +206,10 @@ async function browserSay(parts, speed, stopped) {
   }
 }
 
-export const autoSpeed = () => db().settings.speed || level("listening").speed;
+export const autoSpeed = () => db().settings.speed || (db().learner?.met ? level("listening").speed : MEETING_SPEED);
 
 // Reads [text, language] pairs in order. A failure is returned as a message, never thrown.
-export async function say(items, { slower = false, voice } = {}) {
+export async function say(items, { slower = false } = {}) {
   hush();
   const mine = turn, stopped = () => mine !== turn;
   const parts = items.flatMap(pieces);
@@ -220,7 +220,7 @@ export async function say(items, { slower = false, voice } = {}) {
   try {
     let done = false;
     if (azureFor("chars")) {
-      const voices = azureVoices(), chosen = voice || db().settings.voice;
+      const voices = azureVoices(), chosen = db().settings.voice;
       try {
         await azureSay(parts, speed, voices.includes(chosen) ? chosen : voices.find((v) => v.includes("Francisca")) || voices[0], stopped);
         done = true;
@@ -237,14 +237,10 @@ export async function say(items, { slower = false, voice } = {}) {
   return problem;
 }
 
-// A different Azure voice for each passage, so the learner gets used to more than one speaker.
-export const passageVoice = (id) => (hasAzure() ? azureVoices()[id % azureVoices().length] : undefined);
-
 /* ---- listening to the learner ---- */
 
 const Recogniser = window.SpeechRecognition || window.webkitSpeechRecognition;
 export const canListen = () => Boolean(azureFor("seconds") || Recogniser);
-export const canScore = () => azureFor("seconds");
 
 function wav(samples) {
   const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
@@ -290,7 +286,7 @@ async function azureHear(blob, lang, reference) {
   await countAzure("seconds", seconds);
   const best = (await response.json()).NBest?.[0];
   if (!best || !(best.Display || best.Lexical)) throw nothing();
-  const heard = { text: best.Display || best.Lexical, audio: URL.createObjectURL(audio) };
+  const heard = { text: best.Display || best.Lexical };
   if (!reference) return heard;
   const score = (w) => w.AccuracyScore ?? w.PronunciationAssessment?.AccuracyScore ?? 0;
   const error = (w) => w.ErrorType ?? w.PronunciationAssessment?.ErrorType ?? "None";
@@ -352,7 +348,7 @@ function browserStart(lang) {
   };
 }
 
-// Starts recording. `stop()` gives { text } and, with Azure, { audio } plus { score, words } when `reference` is set.
+// Starts recording. `stop()` gives { text } and, with Azure, { score, words } when `reference` is set.
 export async function startListening({ lang = "pt-BR", reference = "" } = {}) {
   hush();
   if (azureFor("seconds")) return azureStart(lang, reference);

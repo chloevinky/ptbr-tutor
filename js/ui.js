@@ -78,9 +78,10 @@ export function stopMic() {
 }
 
 // Hold it to talk, or press once to start and again to stop. Works from the keyboard too.
-export function mic(onHeard, { lang, reference } = {}) {
+// `options` is asked each time, so the language can change without drawing the button again.
+export function mic(onHeard, options) {
   if (!canListen()) {
-    return el("p", { className: "note" }, "This browser cannot hear you. Open the page in Microsoft Edge, or ", link("#/settings", "connect Azure Speech"), ".");
+    return el("p", { className: "small soft" }, "This browser can't hear you. Use Microsoft Edge, or ", link("#/settings", "connect Azure Speech"), ".");
   }
   const label = el("span", {}, "Hold to talk"), status = statusLine();
   let state = "idle", recording, pressedAt = 0, limit;
@@ -97,7 +98,7 @@ export function mic(onHeard, { lang, reference } = {}) {
     stopMic();
     set("starting");
     try {
-      recording = await startListening({ lang, reference });
+      recording = await startListening(options());
     } catch (error) {
       return set("idle", error.message, true);
     }
@@ -137,7 +138,7 @@ export function mic(onHeard, { lang, reference } = {}) {
     onpointerup: release, onpointercancel: release,
     oncontextmenu: (e) => e.preventDefault(),
     onclick: (e) => { if (!e.detail) (state === "on" ? finish : begin)(); }, // from the keyboard
-  }, icon("mic", 40), label);
+  }, icon("mic", 20), label);
   return el("div", { className: "mic-area" }, talk, status);
 }
 
@@ -147,21 +148,21 @@ export const words = (list) => el("ul", { className: "words" }, list.map((w) => 
   listen([w.pt, "pt"], [w.example_pt, "pt"]), pt(w.pt, "b"), ` ${w.en}`, w.example_pt && pt(w.example_pt, "div", "small soft"))));
 
 export const fix = (c) => el("div", { className: "fix" }, listen([c.corrected, "pt"], [c.reason_en]),
-  el("div", { lang: "pt-BR" }, el("del", {}, c.original), " ", el("ins", {}, c.corrected)), el("p", { className: "small" }, c.reason_en));
+  el("span", { lang: "pt-BR" }, el("del", {}, c.original), " ", el("ins", {}, c.corrected)), el("p", { className: "small" }, c.reason_en));
 
 // New words and mistakes to approve as flashcards. Nothing is shown when there are none.
 export function cardPicker(session_id, done) {
   const list = waiting(session_id).slice(0, 30);
   if (!list.length) return null;
   const ticks = list.map((item, i) => el("input", { type: "checkbox", id: `pick${i}`, checked: true }));
-  const place = box("Make flashcards", soft("Untick anything you don't want."),
+  const place = box("Keep these as flashcards?", soft("Untick anything you don't want."),
     el("ul", { className: "picks" }, list.map((item, i) => el("li", {}, ticks[i], el("label", { htmlFor: `pick${i}` }, pt(item.pt, "b"), " ", el("span", { className: "small" }, item.en))))),
     button("Add ticked cards", () => run(place, "Saving…", async () => {
       const chosen = list.filter((_, i) => ticks[i].checked);
       await decide(chosen, list.filter((_, i) => !ticks[i].checked));
       toast(chosen.length ? `${plural(chosen.length, "flashcard")} added.` : "Skipped.");
       done();
-    }), "green"), statusLine());
+    }), "main"), statusLine());
   return place;
 }
 

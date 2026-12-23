@@ -16,10 +16,7 @@ export function level(skill) {
     skill, score, band, pinned,
     words: Math.round(line(LINES.words, score)),
     new_words: Math.round(line(LINES.new_words, score)),
-    passage: Math.round(line(LINES.passage, score)),
-    english: score < 35 ? "full" : score < 60 ? "on_request" : "none",
     speed: score < 40 ? 0.7 + (0.1 * score) / 40 : score < 60 ? 0.85 : 1,
-    beginner: ["Pre-A1", "A1"].includes(band),
     defer: BEHAVIOUR[band].defer,
   };
 }

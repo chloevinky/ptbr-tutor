@@ -1,40 +1,32 @@
 // Every model, price, limit and tuning number lives here.
 
-export const MODEL = "claude-sonnet-5-6";
-
-// USD per million tokens, and USD per web search. Checked 2026-12-23 against
-// https://platform.claude.com/docs/en/about-claude/pricing
-export const PRICE = { input: 2, output: 10, cache_write: 2.5, cache_read: 0.1, search: 0.01 };
+// USD per million tokens. Checked 2026-12-23 against https://platform.claude.com/docs/en/about-claude/pricing
+// Haiku's prices are for prompts up to 100,000 tokens; CONTEXT.turns keeps every prompt far below that.
+const HAIKU = { model: "claude-haiku-5-5", input: 0.1, output: 0.5, cache_write: 0.125, cache_read: 0.01 };
+const SONNET = { model: "claude-sonnet-5-6", input: 2, output: 10, cache_write: 2.5, cache_read: 0.1 };
 
 export const CAPS = { daily: 0.5, monthly: 10 }; // USD; the learner can change them in Settings
 
+// Haiku does everything said in a lesson. Sonnet does the two jobs that shape everything after them.
 // max_tokens includes the model's thinking.
 export const TASKS = {
-  conversation: { effort: "low", max_tokens: 3000 },
-  explain: { effort: "low", max_tokens: 4000 },
-  writing: { effort: "medium", max_tokens: 8000 },
-  recap: { effort: "low", max_tokens: 4000 },
-  summary: { effort: "low", max_tokens: 2000 },
-  translate: { effort: "low", max_tokens: 3000 },
-  reading: { effort: "low", max_tokens: 6000 },
-  reading_web: { effort: "low", max_tokens: 8000 },
-  reading_grade: { effort: "low", max_tokens: 4000 },
-  listening: { effort: "low", max_tokens: 6000 },
-  phrases: { effort: "low", max_tokens: 5000 },
-  lesson: { effort: "medium", max_tokens: 10000 },
-  weekly: { effort: "low", max_tokens: 4000 },
+  tutor: { ...HAIKU, effort: "medium", max_tokens: 8000 }, // every reply in a lesson; at "low" it corrected things that were right
+  wrap: { ...HAIKU, effort: "medium", max_tokens: 6000 }, // notes at the end of a lesson
+  lesson: { ...SONNET, effort: "medium", max_tokens: 12000 }, // the sheets for one lesson
+  assess: { ...SONNET, effort: "medium", max_tokens: 5000 }, // the level, once, after the first meeting
 };
 
-export const API = { timeout_seconds: 120, retries: 1, searches: 2, search_tokens: 30000 };
+export const API = { timeout_seconds: 120, retries: 1 };
 
-// Recent turns are sent in full and cached; older ones are folded into a summary, `fold` at a time.
-export const CONTEXT = { max_turns: 20, fold: 12, recurring_errors: 20, known_vocab: 60 };
+export const CONTEXT = { turns: 80, recurring_errors: 20, known_vocab: 60, notes: 4 };
 
 // Azure Speech, free tier (F0), per month. The app stops using Azure when these are used up.
 export const AZURE_FREE = { chars: 500000, seconds: 5 * 3600 };
 
 export const SKILLS = ["reading", "writing", "listening", "speaking"];
 export const BANDS = ["Pre-A1", "A1", "A2", "B1", "B2"];
+
+export const MEETING_SPEED = 0.9; // how fast the voice speaks before the level is known
 
 export const LEVELS = {
   seeds: { reading: 40, writing: 30, listening: 10, speaking: 10 },
@@ -44,14 +36,13 @@ export const LEVELS = {
   raise_above: 0.85,
   lower_below: 0.7,
   band_sessions: 3, // separate sessions past a boundary before the band changes
-  help: { english: 0.8, repeat: 0.9, slower: 0.9, ideas: 0.9 }, // pressing these lowers an item's result
+  help: { english: 0.8, repeat: 0.9, slower: 0.9, stuck: 0.8 }, // pressing these lowers an item's result
 };
 
 // [score, value] points; values between them are interpolated.
 export const LINES = {
   words: [[0, 3], [20, 6], [40, 10], [60, 15], [80, 21], [100, 28]],
   new_words: [[0, 1], [20, 1], [40, 2], [60, 4], [80, 5], [100, 6]],
-  passage: [[0, 2], [20, 4], [40, 6], [60, 10], [80, 14], [100, 18]],
 };
 
 const BEGINNER = {
