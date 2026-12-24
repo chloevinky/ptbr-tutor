@@ -9,7 +9,7 @@ const fresh = () => ({
   version: 1, last_id: 0, learner: null,
   settings: { daily: CAPS.daily, monthly: CAPS.monthly, voice: "", speed: 0, autoplay: true, handsfree: true, quiet: 0 },
   sessions: [], turns: [], errors: [], vocab: [], events: [], usage: [], cards: [], notes: [],
-  sounds: {}, grammar: {}, days: {}, azure: { month: "", chars: 0, seconds: 0 },
+  sounds: {}, grammar: {}, days: {}, azure: { month: "", chars: 0, seconds: 0 }, eleven: { month: "", seconds: 0 },
   skills: SKILLS.map((skill) => {
     const score = LEVELS.seeds[skill];
     return { skill, score, band: bandFor(score), pinned: false, score_since: 0, band_since: 0 };

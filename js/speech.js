@@ -1,40 +1,46 @@
-// Speaking and listening. With an Azure key, Azure's Brazilian voices and pronunciation scoring;
-// without one, the voice and speech recognition built into the browser.
+// Speaking and listening. ElevenLabs writes down what the learner says; Azure has the Brazilian voices and scores
+// pronunciation. Without their keys, the voice and speech recognition built into the browser do what they can.
 import { AZURE_FREE, ENGLISH, LISTENING, MEETING_SPEED, PORTUGUESE } from "./config.js";
 import { level } from "./levels.js";
 import { db, save, today } from "./store.js";
 
-/* ---- Azure account ---- */
+/* ---- the two services ---- */
 
 const saved = (name) => localStorage.getItem(name) || "";
 export const azureRegion = () => saved("azure_region");
 export const hasAzure = () => Boolean(saved("azure_key") && saved("azure_region"));
 
-export function azureUse() {
-  const { month, chars, seconds } = db().azure;
+// What was used this month of "azure" or "eleven".
+export function used(service) {
+  const { month, chars = 0, seconds } = db()[service];
   return month === today().slice(0, 7) ? { chars, seconds } : { chars: 0, seconds: 0 };
 }
 
-const azureFor = (kind) => hasAzure() && azureUse()[kind] < AZURE_FREE[kind];
+const azureFor = (kind) => hasAzure() && used("azure")[kind] < AZURE_FREE[kind];
 
-const countAzure = (kind, amount) => save((d) => {
+const count = (service, kind, amount) => save((d) => {
   const month = today().slice(0, 7);
-  if (d.azure.month !== month) d.azure = { month, chars: 0, seconds: 0 };
-  d.azure[kind] += amount;
+  if (d[service].month !== month) d[service] = { month, chars: 0, seconds: 0 };
+  d[service][kind] += amount;
 });
 
-async function azure(url, options) {
-  let response;
-  try {
-    response = await fetch(url, {
-      signal: AbortSignal.timeout(30000), ...options, headers: { "Ocp-Apim-Subscription-Key": saved("azure_key"), ...options?.headers },
-    });
-  } catch {
-    throw new Error("Could not reach Azure Speech. Check your internet connection and the region in Settings.");
+// Sends a request, and again after a moment while the service is busy.
+async function send(url, options, unreachable) {
+  for (const wait of [...LISTENING.busy, 0]) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000), ...options }).catch(() => { throw new Error(unreachable); });
+    if (response.status !== 429 || !wait) return response;
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
+}
+
+const cleanKey = (text) => text.trim().replace(/^[A-Z][A-Z0-9_]*\s*=\s*/, "").replace(/^["']|["']$/g, "").trim(); // also a line from a .env file
+
+async function azure(url, options) {
+  const response = await send(url, { ...options, headers: { "Ocp-Apim-Subscription-Key": saved("azure_key"), ...options?.headers } },
+    "Could not reach Azure Speech. Check your internet connection and the region in Settings.");
   if (response.ok) return response;
   if (response.status === 401 || response.status === 403) throw new Error("Azure rejected the key. Check the key and the region in Settings.");
-  if (response.status === 429) throw new Error("Azure is busy, or this month's free allowance is used up.");
+  if (response.status === 429) throw new Error("Azure is too busy right now, or this month's free allowance is used up.");
   throw new Error(`Azure returned an error (${response.status}).`);
 }
 
@@ -42,9 +48,8 @@ const host = (kind) => `https://${azureRegion()}.${kind}.speech.microsoft.com`;
 
 // Saves the key and region after checking them, and learns which Brazilian voices they offer. Empty removes them.
 export async function setAzure(key, region) {
-  const clean = (text) => text.trim().replace(/^AZURE_SPEECH_(KEY|REGION)\s*=\s*/, "").replace(/^["']|["']$/g, "").trim();
-  key = clean(key);
-  region = clean(region).toLowerCase().replaceAll(" ", "");
+  key = cleanKey(key);
+  region = cleanKey(region).toLowerCase().replaceAll(" ", "");
   if (!key && !region) {
     for (const name of ["azure_key", "azure_region", "azure_voices"]) localStorage.removeItem(name);
     return;
@@ -70,6 +75,35 @@ export function azureVoices() {
   return names.length ? names : ["pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"];
 }
 export const voiceName = (id) => id.replace(/^pt-BR-|(Multilingual)?Neural$/g, "");
+
+export const hasEleven = () => Boolean(saved("elevenlabs_key"));
+let elevenOff = false; // its free time is used up or it refused the key, so it is left alone until the page is opened again
+const elevenReady = () => hasEleven() && !elevenOff;
+
+async function eleven(audio, key = saved("elevenlabs_key")) {
+  const body = new FormData();
+  for (const [name, value] of Object.entries({ model_id: "scribe_v3", language_code: "pt", secondary_language_codes: "en", tag_audio_events: "false" })) body.append(name, value);
+  body.append("file", audio, "turn.wav");
+  const response = await send("https://api.elevenlabs.io/v1/speech-to-text", { method: "POST", headers: { "xi-api-key": key }, body },
+    "Could not reach ElevenLabs. Check your internet connection.");
+  if (response.ok) return response.json();
+  const why = await response.text().catch(() => "");
+  const spent = /quota|credit/i.test(why), refused = [401, 402, 403].includes(response.status);
+  if (key === saved("elevenlabs_key")) elevenOff = spent || refused;
+  if (spent) throw new Error("Your free ElevenLabs time is used up for this month.");
+  if (/permission/i.test(why)) throw new Error("This ElevenLabs key may not turn speech into text. Allow \"Speech to Text\" for it, or make a new key.");
+  if (refused) throw new Error("ElevenLabs rejected the key. Check it in Settings.");
+  throw new Error(response.status === 429 ? "ElevenLabs is too busy right now." : `ElevenLabs returned an error (${response.status}).`);
+}
+
+// Saves the key after trying it on a second of silence. Empty removes it.
+export async function setEleven(key) {
+  key = cleanKey(key);
+  if (key) await eleven(wav(new Float32Array(16000)), key);
+  elevenOff = false;
+  if (key) localStorage.setItem("elevenlabs_key", key);
+  else localStorage.removeItem("elevenlabs_key");
+}
 
 /* ---- which language is this text in? ---- */
 
@@ -150,7 +184,7 @@ async function azureClip(group, speed, voice) {
     headers: { "Content-Type": "application/ssml+xml", "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3" },
   });
   const blob = await response.blob();
-  await countAzure("chars", group.reduce((n, [text]) => n + text.length, 0));
+  await count("azure", "chars", group.reduce((n, [text]) => n + text.length, 0));
   if (cache) {
     await cache.put(key, new Response(blob)).catch(() => {});
     const keys = await cache.keys();
@@ -240,7 +274,7 @@ export async function say(items, { slower = false } = {}) {
 /* ---- listening to the learner ---- */
 
 const Recogniser = window.SpeechRecognition || window.webkitSpeechRecognition;
-export const canListen = () => Boolean(azureFor("seconds") || Recogniser);
+export const canListen = () => Boolean(hearsBoth() || Recogniser);
 
 function wav(samples) {
   const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
@@ -253,7 +287,7 @@ function wav(samples) {
   return new Blob([out], { type: "audio/wav" });
 }
 
-// The part of a recording between two times, in the form Azure wants. Silence would use up the free allowance.
+// The part of a recording between two times, in the form both services take. Silence would use up the free time.
 async function toWav(blob, from, to) {
   const context = new AudioContext();
   let sound;
@@ -274,58 +308,108 @@ async function toWav(blob, from, to) {
   return [wav((await offline.startRendering()).getChannelData(0)), length];
 }
 
-const wordsOf = (best) => {
+// Azure drops an "ô" at either end of a word: "ônibus" comes back as "nibus" with a fair score, but "avô" as "av",
+// marked wrong or missing even when a Brazilian says it. So names are put right, and a word ending in "ô" gets no score.
+function wordsOf(best, reference) {
   const part = (w, name) => w[name] ?? w.PronunciationAssessment?.[name];
+  const bare = (w) => w.toLowerCase().replace(/^ô|ô$/g, ""), target = reference.normalize("NFC").match(/[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu) || [];
+  let at = 0;
   return (best.Words || []).filter((w) => part(w, "ErrorType") !== "Insertion").map((w) => {
+    const place = target.findIndex((t, i) => i >= at && bare(t) === bare(w.Word)), word = place < 0 ? w.Word : target[place];
+    if (place >= 0) at = place + 1;
+    if (/ô$/i.test(word)) return { word, score: null, missed: false };
     const missed = part(w, "ErrorType") === "Omission";
-    return { word: w.Word, score: missed ? 0 : Math.round(part(w, "AccuracyScore") ?? 0), missed };
+    return { word, score: missed ? 0 : Math.round(part(w, "AccuracyScore") ?? 0), missed };
   });
-};
+}
 
-// One recording heard in one language. With `reference`, each word is scored against how it should sound.
-async function recognise([audio, seconds], lang, reference) {
+// Azure's free tier refuses a second recording while it is still working on the first.
+let line = Promise.resolve();
+const recognise = (...request) => (line = line.then(() => hearOnce(...request), () => hearOnce(...request)));
+
+// One recording heard in one language. With `reference`, each word is scored against how it should sound, and with
+// `strict` also checked for being said at all.
+async function hearOnce([audio, seconds], lang, reference, strict) {
   const headers = { "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000", Accept: "application/json" };
   if (reference) {
-    const settings = JSON.stringify({ ReferenceText: reference, GradingSystem: "HundredMark", Granularity: "Phoneme", Dimension: "Comprehensive", EnableMiscue: "True" });
+    const settings = JSON.stringify({ ReferenceText: reference, GradingSystem: "HundredMark", Granularity: "Phoneme", Dimension: "Comprehensive", EnableMiscue: strict ? "True" : "False" });
     headers["Pronunciation-Assessment"] = btoa(String.fromCharCode(...new TextEncoder().encode(settings)));
   }
   const response = await azure(`${host("stt")}/speech/recognition/conversation/cognitiveservices/v1?language=${lang === "en" ? "en-US" : "pt-BR"}&format=detailed&profanity=raw`,
     { method: "POST", headers, body: audio });
-  await countAzure("seconds", seconds);
+  await count("azure", "seconds", seconds);
   const list = ((await response.json()).NBest || []).filter((b) => b.Display || b.Lexical);
   return list.length ? list : null;
 }
 
 const textOf = (best) => best.Display || best.Lexical;
 
-// Azure hears one language at a time, so both are tried and the one that fits better wins.
+// Azure hears one language at a time. The expected one goes first, and the other is tried only when Azure is unsure.
+// If the expected one cannot be heard at all, that is an error: the other alone would turn Portuguese into odd English.
 async function hearEither(audio, expect) {
-  const tries = await Promise.allSettled(["pt", "en"].map((lang) => recognise(audio, lang)));
-  if (tries.every((t) => t.status === "rejected")) throw tries[0].reason;
-  const found = tries.flatMap(({ value }, i) => {
-    if (!value) return [];
-    const lang = ["pt", "en"][i], looks = language(textOf(value[0]), "");
-    return { lang, list: value, fit: (value[0].Confidence ?? 0.5) + (looks === lang ? 0.3 : looks ? -0.3 : 0) + (lang === expect ? 0.05 : 0) };
-  }).sort((a, b) => b.fit - a.fit);
+  const found = [];
+  for (const lang of expect === "en" ? ["en", "pt"] : ["pt", "en"]) {
+    const list = await recognise(audio, lang).catch((error) => {
+      if (!found.length) throw error;
+      return null;
+    });
+    if (!list) continue;
+    const sure = list[0].Confidence ?? 0.5, looks = language(textOf(list[0]), "");
+    found.push({ lang, list, fit: sure + (looks === lang ? 0.2 : looks ? -0.2 : 0) + (lang === expect ? LISTENING.expected[lang] : 0) });
+    if (lang === expect && sure >= LISTENING.sure[lang]) break;
+  }
   if (!found.length) throw nothing();
-  const [best, other] = found, text = textOf(best.list[0]);
+  const [best, other] = found.sort((a, b) => b.fit - a.fit), text = textOf(best.list[0]);
   return {
     text, lang: best.lang,
-    maybe: [...new Set([...best.list.slice(1, 4), ...(other && best.fit - other.fit < 0.2 ? [other.list[0]] : [])].map(textOf))].filter((t) => t !== text),
+    maybe: [...new Set([...best.list.slice(1, 4), ...(other ? [other.list[0]] : [])].map(textOf))].filter((t) => t !== text),
   };
 }
 
-async function azureHear(audio, { expect, reference }) {
-  if (reference) {
-    const best = (await recognise(audio, "pt", reference))?.[0];
-    if (!best) throw nothing();
-    return { text: textOf(best), lang: "pt", words: wordsOf(best), score: Math.round(best.PronScore ?? best.PronunciationAssessment?.PronScore ?? 0) };
+// ElevenLabs follows both languages in one sentence and keeps the learner's mistakes, so its text is `exact`.
+async function elevenHear([audio, seconds]) {
+  const { text = "", words = [] } = await eleven(audio);
+  await count("eleven", "seconds", seconds);
+  if (!/[\p{L}\p{N}]/u.test(text)) throw nothing();
+  return {
+    text: text.trim(), lang: language(text), exact: true,
+    doubts: words.filter((w) => w.type === "word" && Math.exp(w.logprob ?? 0) < LISTENING.doubt).map((w) => w.text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean),
+  };
+}
+
+const lettersOf = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+async function writeDown(audio, expect) {
+  if (!elevenReady()) return hearEither(audio, expect);
+  let heard;
+  try {
+    heard = await elevenHear(audio);
+  } catch (error) {
+    if (error.nothing || !azureFor("seconds")) throw error;
+    return { ...await hearEither(audio, expect), note: `${error.message} Azure is listening instead.` };
   }
-  const heard = await hearEither(audio, expect);
-  // Recognisers write what was probably meant. Scoring the sound against that text shows the words that were not clear.
-  if (heard.lang === "pt" && heard.text.split(/\s+/).length >= 3 && audio[1] < LISTENING.longest_scored) {
+  // A second opinion on words that may be misheard. If Azure heard the same, there is no doubt left.
+  const other = heard.doubts.length > 0 && azureFor("seconds") && await hearEither(audio, expect).catch(() => null);
+  if (!other) return heard;
+  if (lettersOf(other.text) === lettersOf(heard.text)) heard.doubts = [];
+  else heard.maybe = [other.text, ...other.maybe];
+  return heard;
+}
+
+async function hear(audio, { expect, reference }) {
+  if (reference && azureFor("seconds")) {
+    const best = (await recognise(audio, "pt", reference, true))?.[0];
+    if (!best) throw nothing();
+    const words = wordsOf(best, reference), judged = words.filter((w) => w.score !== null), heard = { text: textOf(best), lang: "pt" };
+    if (!judged.length) return heard; // the tutor compares the words instead
+    const score = judged.length < words.length ? judged.reduce((sum, w) => sum + w.score, 0) / judged.length : best.PronScore ?? best.PronunciationAssessment?.PronScore ?? 0;
+    return { ...heard, words, score: Math.round(score) };
+  }
+  const heard = await writeDown(audio, expect);
+  // Scoring the sound against that text shows the words that were not clear. English in it would be scored as bad Portuguese.
+  const english = heard.text.toLowerCase().split(/[^\p{L}']+/u).filter((w) => ENGLISH.has(w)).length;
+  if (!reference && azureFor("seconds") && heard.lang === "pt" && english < 2 && heard.text.split(/\s+/).length >= 3 && audio[1] < LISTENING.longest_scored) {
     const scored = await recognise(audio, "pt", heard.text).catch(() => null);
-    if (scored) heard.words = wordsOf(scored[0]).filter((w) => !w.missed);
+    if (scored) heard.words = wordsOf(scored[0], heard.text).filter((w) => !w.missed && !ENGLISH.has(w.word.toLowerCase()));
   }
   return heard;
 }
@@ -373,7 +457,7 @@ function voiceDetector() {
   };
 }
 
-async function azureStart({ expect, reference, quiet, onVoice, onEnd }) {
+async function recordStart({ expect, reference, quiet, onVoice, onEnd }) {
   const { stream, meter } = await openEar(), recorder = new MediaRecorder(stream), chunks = [];
   recorder.ondataavailable = (e) => chunks.push(e.data);
   const stopped = new Promise((resolve) => (recorder.onstop = resolve));
@@ -402,7 +486,7 @@ async function azureStart({ expect, reference, quiet, onVoice, onEnd }) {
     onEnd();
     // Stopped by hand before any voice was noticed: send all of it, since it may have been a quiet one.
     const [from, to] = first === null ? [0, longest] : [Math.max(0, first - 0.5), last + 0.4];
-    return azureHear(await toWav(new Blob(chunks, { type: recorder.mimeType }), from, to), { expect, reference });
+    return hear(await toWav(new Blob(chunks, { type: recorder.mimeType }), from, to), { expect, reference });
   });
   return { heard, stop: () => end("done"), cancel: () => end("cancel") };
 }
@@ -429,7 +513,7 @@ async function browserStart({ expect, quiet, onVoice, onEnd }) {
   r.onerror = (e) => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") problem = microphoneError();
     else if (e.error === "audio-capture") problem = microphoneError({ name: "NotFoundError" });
-    else if (e.error === "network") problem = new Error("This browser's speech recognition is not available. Open the page in Microsoft Edge, or connect Azure Speech in Settings.");
+    else if (e.error === "network") problem = new Error("This browser's speech recognition is not available. Open the page in Microsoft Edge, or connect ElevenLabs in Settings.");
   };
   const ended = new Promise((resolve) => (r.onend = resolve));
   r.start();
@@ -444,14 +528,15 @@ async function browserStart({ expect, quiet, onVoice, onEnd }) {
   return { heard, stop: () => r.stop(), cancel: () => { canceled = true; r.abort(); } };
 }
 
-// With Azure the learner can answer in either language without saying which.
-export const hearsBoth = () => azureFor("seconds");
+// With either service the learner can answer in both languages without saying which.
+export const hearsBoth = () => elevenReady() || azureFor("seconds");
 
 // Listens for one turn, which ends when the learner has been quiet for `quiet` seconds. `heard` gives { text, lang },
-// and with Azure also `words` with scores and `maybe` with other readings. It gives null when nobody spoke.
+// and may add `words` with scores (null when a word cannot be judged), `maybe` with other readings, `exact` when mistakes
+// were kept as said, `doubts` with words that may be misheard, and a `note` for the learner. It gives null when nobody spoke.
 export async function startListening({ expect = "pt", reference = "", quiet = LISTENING.quiet, onVoice = () => {}, onEnd = () => {} } = {}) {
   hush();
-  if (azureFor("seconds")) return azureStart({ expect, reference, quiet, onVoice, onEnd });
+  if (hearsBoth()) return recordStart({ expect, reference, quiet, onVoice, onEnd });
   if (Recogniser) return browserStart({ expect: reference ? "pt" : expect, quiet, onVoice, onEnd });
-  throw new Error("This browser cannot turn speech into text. Open the page in Microsoft Edge, or connect Azure Speech in Settings.");
+  throw new Error("This browser cannot turn speech into text. Open the page in Microsoft Edge, or connect ElevenLabs in Settings.");
 }

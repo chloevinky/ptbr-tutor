@@ -92,7 +92,8 @@ const askTutor = (mode, system, turns, message) => ask("tutor", {
   messages: [...turns.slice(-CONTEXT.turns).flatMap((t) => [{ role: "user", content: t.sent }, { role: "assistant", content: remembered(t.reply) }]), { role: "user", content: message }],
 });
 
-const unclear = (heard) => (heard.words || []).filter((w) => w.score < 60).map((w) => w.word);
+const poor = (words) => [...new Set((words || []).filter((w) => w.score !== null && w.score < 60).map((w) => w.word))];
+const unclear = (heard) => poor(heard.words);
 
 // Drops corrections that change nothing or quote words the learner never used.
 // What was said is known only through a recogniser, so for speech anything it was unsure of goes as well.
@@ -106,7 +107,9 @@ function cleanCorrections(text, corrections, heard) {
       if (before === after) return false; // only an accent or a comma
       if (` ${after} `.includes(` ${before} `)) return false; // a short answer made longer
       if ((heard.maybe || []).some((m) => ` ${plain(normalise(m))} `.includes(` ${after} `))) return false; // they may well have said it right
-      if (unclear(heard).some((w) => ` ${normalise(c.original)} `.includes(` ${normalise(w)} `))) return false;
+      const kept = heard.exact ? normalise(c.corrected).split(" ") : []; // with a careful recogniser, only the wrong words themselves must be clear
+      const judged = ` ${quoted.filter((w) => !kept.includes(w)).join(" ")} `;
+      if ([...unclear(heard), ...(heard.doubts || [])].some((w) => judged.includes(` ${normalise(w)} `))) return false;
     }
     return c.original.trim() !== c.corrected.trim() && quoted.length > 0 && quoted.filter((w) => written.has(w)).length * 2 >= quoted.length;
   });
@@ -200,12 +203,12 @@ export async function send(id, { text = "", heard, button, answers }) {
     }
   } else if (heard) {
     shown = heard.text;
-    message = [`[spoken] ${shown}`, heard.maybe?.length && `It may also have been: ${heard.maybe.join(" | ")}`,
+    message = [`[spoken${heard.exact ? ", word for word" : ""}] ${shown}`, heard.doubts?.length && `May be misheard: ${heard.doubts.join(", ")}`, heard.maybe?.length && `It may also have been: ${heard.maybe.join(" | ")}`,
       unclear(heard).length > 0 && `Not said clearly: ${unclear(heard).join(", ")}`].filter(Boolean).join("\n");
     if (heard.words && before.ask !== "repeat") sounds = heard.words;
     if (before.ask === "repeat") {
       const { words, result } = heard.words ? { words: heard.words, result: heard.score / 100 } : compare(before.target_pt, shown);
-      const weak = words.filter((w) => w.score < 60).map((w) => w.word);
+      const weak = poor(words);
       message = `[repeated] Asked for: ${before.target_pt}\nHeard: ${shown}\n${heard.words ? "Pronunciation" : "Match"}: ${Math.round(result * 100)} of 100.${weak.length ? ` Weakest words: ${weak.join(", ")}.` : ""}`;
       graded = ["speaking", result];
       if (heard.words) sounds = words.filter((w) => !w.missed);
@@ -248,6 +251,7 @@ export const notSaid = (turn_id, c) => save((d) => {
 export const removeMistake = (id) => save((d) => (d.errors = d.errors.filter((e) => e.id !== id)));
 
 function hearSound(d, w) {
+  if (w.score === null) return;
   for (const sound of SOUNDS.filter((x) => x.in_word.test(normalise(w.word)))) {
     const past = d.sounds[sound.id] || { average: 0, count: 0 }, weight = Math.min(past.count, 20);
     d.sounds[sound.id] = { average: (past.average * weight + w.score) / (weight + 1), count: past.count + 1 };

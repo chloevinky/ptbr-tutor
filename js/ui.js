@@ -92,7 +92,7 @@ document.addEventListener("visibilitychange", () => document.hidden && current?.
 // Pressing it starts a turn, or ends one at once. `options` is asked at every turn.
 export function mic(onHeard, options) {
   if (!canListen()) {
-    return el("p", { className: "small soft" }, "This browser can't hear you. Use Microsoft Edge, or ", link("#/settings", "connect Azure Speech"), ".");
+    return el("p", { className: "small soft" }, "This browser can't hear you. Use Microsoft Edge, or ", link("#/settings", "connect ElevenLabs"), ".");
   }
   const label = el("span", {}), status = statusLine();
   let state, recording, wanted = false, misses = 0;
@@ -126,6 +126,7 @@ export function mic(onHeard, options) {
       }
       misses = 0;
       set("idle");
+      toast(heard.note);
       await onHeard(heard);
     } catch (error) {
       if (recording !== mine) return;

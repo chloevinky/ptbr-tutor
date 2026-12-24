@@ -22,6 +22,10 @@ export const LISTENING = {
   quiet: 2, quiet_repeat: 1.2, // a pause this long ends the turn; learners stop to think, so it is generous
   idle: 25, // nobody speaks: stop listening
   longest: 55, longest_scored: 28, // Azure takes 60, or 30 when it scores the sounds
+  doubt: 0.55, // ElevenLabs less certain of a word than this: the tutor is told it may be misheard
+  sure: { pt: 0.75, en: 0.8 }, // Azure this confident in the expected language: do not try the other one
+  expected: { pt: 0.2, en: 0.1 }, // head start for the expected language; people learning Portuguese mostly speak it
+  busy: [700, 1500, 3000], // milliseconds before asking a busy service again
 };
 
 export const API = { timeout_seconds: 120, retries: 1 };
@@ -30,6 +34,8 @@ export const CONTEXT = { turns: 80, recurring_errors: 20, known_vocab: 60, notes
 
 // Azure Speech, free tier (F0), per month. The app stops using Azure when these are used up.
 export const AZURE_FREE = { chars: 500000, seconds: 5 * 3600 };
+// ElevenLabs Scribe v3, free plan, per month. ElevenLabs itself stops there; this is only for the Costs page.
+export const ELEVEN_FREE = { seconds: 4.5 * 3600 };
 
 export const SKILLS = ["reading", "writing", "listening", "speaking"];
 export const BANDS = ["Pre-A1", "A1", "A2", "B1", "B2"];
@@ -88,4 +94,4 @@ export const PORTUGUESE = new Set(("ali ao aqui bem boa bom com como da das de d
   "quando que quem seu sim sua são também tem ter um uma você vocês é").split(" "));
 export const ENGLISH = new Set(("after an and are at be because before but by did does don't for from good has have he her here his how i if in " +
   "is it it's its mean means my not of on or right she that the their then there these they this those to use used was we were what when " +
-  "where which who why with word words you your").split(" "));
+  "where which who why with word words you your wait sorry yes").split(" "));

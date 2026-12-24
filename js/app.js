@@ -1,10 +1,10 @@
 // The pages, and which address shows which.
 import { ankiFile, due, nextInterval, removeCard, review } from "./cards.js";
 import { hasKey, setKey, spend } from "./claude.js";
-import { AZURE_FREE, BANDS, SKILLS } from "./config.js";
+import { AZURE_FREE, BANDS, ELEVEN_FREE, SKILLS } from "./config.js";
 import { GRAMMAR, SOUNDS } from "./content.js";
 import { level } from "./levels.js";
-import { azureRegion, azureUse, azureVoices, browserVoices, canListen, closeEar, hasAzure, hearsBoth, hush, pickVoice, setAzure, voiceName } from "./speech.js";
+import { azureRegion, azureVoices, browserVoices, canListen, closeEar, hasAzure, hasEleven, hearsBoth, hush, pickVoice, setAzure, setEleven, used, voiceName } from "./speech.js";
 import { backup, bandFor, db, erase, open, reload, restore, save, streak, today } from "./store.js";
 import * as tutor from "./tutor.js";
 import { box, button, capital, cardPicker, date, el, field, fix, icon, link, listen, marked, meter, mic, micNext, micNow, micRest, phraseCard, plural, pt, read, run, setting, soft, speedPicker, statusLine, stopMic, table, toast } from "./ui.js";
@@ -38,7 +38,7 @@ function aloud(s, reply) {
 }
 
 const spokenWords = (list) => el("p", { className: "marks", lang: "pt-BR" }, list.map((w) =>
-  el("span", { className: w.missed || !w.score ? "missed" : w.score >= 80 ? "right" : w.score >= 60 ? "nearly" : "wrong" }, w.word)));
+  el("span", { className: w.score === null ? "" : w.missed || !w.score ? "missed" : w.score >= 80 ? "right" : w.score >= 60 ? "nearly" : "wrong" }, w.word)));
 
 function exchange(s, t) {
   const { reply } = t, own = t.learner_text !== null && el("div", { className: `me ${t.quiet ? "quiet" : ""}` },
@@ -376,7 +376,7 @@ function history() {
 const NAMES = { tutor: "Talking with your tutor", wrap: "Lesson notes", cards: "Picking flashcards", lesson: "Preparing lessons", assess: "Finding your level" };
 
 function costs() {
-  const { usage, settings: limits } = db(), spent = spend(), azure = azureUse(), days = new Map();
+  const { usage, settings: limits } = db(), spent = spend(), azure = used("azure"), eleven = used("eleven"), days = new Map();
   const gauge = (label, used, limit, text) => el("div", { className: "level" }, el("div", {}, el("b", {}, label), el("span", {}, text)), meter(limit ? used / limit : 1));
   for (const r of usage) {
     const task = NAMES[r.task] || "Earlier version", key = `${r.date} ${task}`, row = days.get(key) || { date: r.date, task, calls: 0, cost: 0 };
@@ -389,7 +389,9 @@ function costs() {
     el("div", {}, box("Claude", gauge("Today", spent.today, limits.daily, `$${spent.today.toFixed(3)} of $${limits.daily.toFixed(2)}`), gauge("This month", spent.month, limits.monthly, `$${spent.month.toFixed(2)} of $${limits.monthly.toFixed(2)}`),
       soft("Nothing is sent if it could go past a limit. ", link("#/settings", "Change the limits"), "."),
       rows.length > 0 && table(["Day", "What", "Requests", "Cost"], rows.map((r) => [r.date, r.task, r.calls, `$${r.cost.toFixed(4)}`]), [2, 3]))),
-    el("div", {}, box("Azure Speech", hasAzure() ? [gauge("Voice", azure.chars, AZURE_FREE.chars, `${Math.round(azure.chars / 1000)}K of 500K letters`), gauge("Your speech", azure.seconds, AZURE_FREE.seconds, `${Math.round(azure.seconds / 60)} of 300 minutes`),
+    el("div", {}, box("ElevenLabs", hasEleven() ? [gauge("Your speech", eleven.seconds, ELEVEN_FREE.seconds, `${Math.round(eleven.seconds / 60)} of 270 minutes`),
+      soft("The free amount for a month, which ElevenLabs counts from the day you signed up.")] : el("p", {}, "Not connected. ", link("#/settings", "Set it up"), ".")),
+    box("Azure Speech", hasAzure() ? [gauge("Voice", azure.chars, AZURE_FREE.chars, `${Math.round(azure.chars / 1000)}K of 500K letters`), gauge("Your speech", azure.seconds, AZURE_FREE.seconds, `${Math.round(azure.seconds / 60)} of 300 minutes`),
       soft("The free amounts for this month. When one runs out, the tutor uses your browser's own voice or hearing instead.")] : el("p", {}, "Not connected. ", link("#/settings", "Set it up"), ".")))));
 }
 
@@ -428,15 +430,32 @@ function keyForm(done) {
   }, field(hasKey() ? "Replace the saved key" : "Paste your key", key, "It stays in this browser and is sent only to Claude. Save it empty to remove it."));
 }
 
+function elevenForm() {
+  const key = el("input", { type: "password", id: "eleven-key", autocomplete: "off", spellcheck: false });
+  const site = (path, text) => el("a", { href: `https://elevenlabs.io${path}`, target: "_blank", rel: "noopener noreferrer" }, text);
+  return el("div", {}, el("p", {}, hasEleven() ? "Connected. ElevenLabs writes down what you say, mistakes included." : "Optional, and free for 4.5 hours of your speech a month. It writes down what you really say, so your tutor sees your mistakes, and you can mix English and Portuguese."),
+    el("details", { open: !hasEleven() }, el("summary", {}, "How to get a key, and your privacy"), el("ol", {},
+      el("li", {}, "Create a free account at ", site("/", "elevenlabs.io"), "."),
+      el("li", {}, "Create a key on the ", site("/app/settings/api-keys", "API keys page"), ". If you limit what it may do, allow Speech to Text."),
+      el("li", {}, "ElevenLabs may train its models on recordings from free accounts. To stop that, press your profile icon there, then ", el("b", {}, "Terms and privacy"), " and ", el("b", {}, "Data use"), ", and turn off \"Improve the models for everyone\"."))),
+    form(hasEleven() ? "Save" : "Connect ElevenLabs", async () => {
+      const removing = !key.value.trim();
+      if (removing && (!hasEleven() || !confirm("Disconnect ElevenLabs from this browser?"))) return;
+      await setEleven(key.value);
+      toast(removing ? "ElevenLabs is disconnected." : "ElevenLabs is connected.");
+      settings();
+    }, field(hasEleven() ? "Replace the key" : "Paste your key", key, hasEleven() ? "Empty the box and save to disconnect." : "It stays in this browser and is sent only to ElevenLabs.")));
+}
+
 function azureForm() {
   const key = el("input", { type: "password", id: "azure-key", autocomplete: "off", spellcheck: false }), region = el("input", { type: "text", id: "azure-region", value: azureRegion(), placeholder: "brazilsouth", spellcheck: false });
-  return el("div", {}, el("p", {}, hasAzure() ? "Connected. Your tutor uses Azure's voices and scores your pronunciation." : "Optional, and free for this much use. With it your tutor understands English and Portuguese without being told which, and hears which sounds are off. It also adds more Brazilian voices and works in every browser."),
+  return el("div", {}, el("p", {}, hasAzure() ? "Connected. Your tutor uses Azure's voices and scores your pronunciation." : "Optional, and free for this much use. It scores your pronunciation and gives your tutor better Brazilian voices in every browser. Without ElevenLabs, it also writes down what you say."),
     el("details", { open: !hasAzure() }, el("summary", {}, "How to get a key"), el("ol", {},
       el("li", {}, "Create a free account at ", el("a", { href: "https://azure.microsoft.com/free/", target: "_blank", rel: "noopener noreferrer" }, "azure.microsoft.com/free"), ". Microsoft asks for a card to check who you are."),
       el("li", {}, "In the ", el("a", { href: "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices", target: "_blank", rel: "noopener noreferrer" }, "Azure portal"), ", create a Speech resource. Any region works; note which one you choose."),
       el("li", {}, "For the pricing tier, choose ", el("b", {}, "Free F0"), ". It stops at the free amount instead of charging you."),
       el("li", {}, "Open the resource, go to Keys and Endpoint, and copy Key 1 and the Location/Region into the boxes below."))),
-    form(hasAzure() ? "Save" : "Connect", async () => {
+    form(hasAzure() ? "Save" : "Connect Azure", async () => {
       const removing = !key.value.trim() && !region.value.trim();
       if (removing && (!hasAzure() || !confirm("Disconnect Azure Speech from this browser?"))) return;
       await setAzure(key.value, region.value);
@@ -467,7 +486,7 @@ function settings() {
   const daily = el("input", { type: "number", id: "daily", min: 0, max: 100, step: 0.05, required: true, value: db().settings.daily }), monthly = el("input", { type: "number", id: "monthly", min: 0, max: 1000, step: 0.5, required: true, value: db().settings.monthly });
   const file = el("input", { type: "file", id: "file", accept: ".json" });
   show("Settings", el("div", { className: "halves" },
-    el("div", {}, box("Claude API key", keyForm(settings)), box("Azure Speech", azureForm()), box("Voice", voiceSettings())),
+    el("div", {}, box("Claude API key", keyForm(settings)), box("ElevenLabs", elevenForm()), box("Azure Speech", azureForm()), box("Voice", voiceSettings())),
     el("div", {}, box("About you", profileForm()),
       box("Spending limits", form("Save", async () => {
         await save((d) => Object.assign(d.settings, { daily: Number(daily.value), monthly: Number(monthly.value) }));
