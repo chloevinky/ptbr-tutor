@@ -2,7 +2,7 @@
 // pronunciation. Without their keys, the voice and speech recognition built into the browser do what they can.
 import { AZURE_FREE, ENGLISH, LISTENING, MEETING_SPEED, PORTUGUESE } from "./config.js";
 import { level } from "./levels.js";
-import { db, save, today } from "./store.js";
+import { db, knownNames, save, today } from "./store.js";
 
 /* ---- the two services ---- */
 
@@ -80,9 +80,10 @@ export const hasEleven = () => Boolean(saved("elevenlabs_key"));
 let elevenOff = false; // its free time is used up or it refused the key, so it is left alone until the page is opened again
 const elevenReady = () => hasEleven() && !elevenOff;
 
-async function eleven(audio, key = saved("elevenlabs_key")) {
+async function eleven(audio, names = [], key = saved("elevenlabs_key")) {
   const body = new FormData();
   for (const [name, value] of Object.entries({ model_id: "scribe_v3", language_code: "pt", secondary_language_codes: "en", tag_audio_events: "false" })) body.append(name, value);
+  for (const name of names) body.append("keyterms", name);
   body.append("file", audio, "turn.wav");
   const response = await send("https://api.elevenlabs.io/v1/speech-to-text", { method: "POST", headers: { "xi-api-key": key }, body },
     "Could not reach ElevenLabs. Check your internet connection.");
@@ -99,7 +100,7 @@ async function eleven(audio, key = saved("elevenlabs_key")) {
 // Saves the key after trying it on a second of silence. Empty removes it.
 export async function setEleven(key) {
   key = cleanKey(key);
-  if (key) await eleven(wav(new Float32Array(16000)), key);
+  if (key) await eleven(wav(new Float32Array(16000)), [], key);
   elevenOff = false;
   if (key) localStorage.setItem("elevenlabs_key", key);
   else localStorage.removeItem("elevenlabs_key");
@@ -309,15 +310,17 @@ async function toWav(blob, from, to) {
 }
 
 // Azure drops an "ô" at either end of a word: "ônibus" comes back as "nibus" with a fair score, but "avô" as "av",
-// marked wrong or missing even when a Brazilian says it. So names are put right, and a word ending in "ô" gets no score.
+// marked wrong or missing even when a Brazilian says it. So words are put right, and one ending in "ô" gets no score.
+// Nor does a name from the learner's life, which is often English.
 function wordsOf(best, reference) {
   const part = (w, name) => w[name] ?? w.PronunciationAssessment?.[name];
   const bare = (w) => w.toLowerCase().replace(/^ô|ô$/g, ""), target = reference.normalize("NFC").match(/[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu) || [];
+  const parts = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2), named = new Set(knownNames().flatMap(parts));
   let at = 0;
   return (best.Words || []).filter((w) => part(w, "ErrorType") !== "Insertion").map((w) => {
     const place = target.findIndex((t, i) => i >= at && bare(t) === bare(w.Word)), word = place < 0 ? w.Word : target[place];
     if (place >= 0) at = place + 1;
-    if (/ô$/i.test(word)) return { word, score: null, missed: false };
+    if (/ô$/i.test(word) || parts(word).some((w) => named.has(w))) return { word, score: null, missed: false };
     const missed = part(w, "ErrorType") === "Omission";
     return { word, score: missed ? 0 : Math.round(part(w, "AccuracyScore") ?? 0), missed };
   });
@@ -367,14 +370,25 @@ async function hearEither(audio, expect) {
 }
 
 // ElevenLabs follows both languages in one sentence and keeps the learner's mistakes, so its text is `exact`.
-async function elevenHear([audio, seconds]) {
-  const { text = "", words = [] } = await eleven(audio);
-  await count("eleven", "seconds", seconds);
+async function hearExactly([audio, seconds], names) {
+  const { text = "", words = [] } = await eleven(audio, names);
+  await count("eleven", "seconds", seconds * (names ? 1.2 : 1)); // listening for names costs a fifth more
   if (!/[\p{L}\p{N}]/u.test(text)) throw nothing();
+  const less = (sure) => words.filter((w) => w.type === "word" && Math.exp(w.logprob ?? 0) < sure);
   return {
-    text: text.trim(), lang: language(text), exact: true,
-    doubts: words.filter((w) => w.type === "word" && Math.exp(w.logprob ?? 0) < LISTENING.doubt).map((w) => w.text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean),
+    text: text.trim(), lang: language(text), exact: true, unsure: less(LISTENING.doubt_name).length > 0,
+    doubts: less(LISTENING.doubt).map((w) => w.text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean),
   };
+}
+
+// An unusual name comes back as a word that sounds like it, unless ElevenLabs is told the name. Told it every time, it
+// sometimes writes "no" for "na", so it is told only when unsure of a word, and believed only if it then hears a name.
+async function elevenHear(audio) {
+  const heard = await hearExactly(audio), names = knownNames();
+  const spaced = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `, hasName = ({ text }) => names.some((n) => spaced(text).includes(spaced(n)));
+  if (!heard.unsure || !names.length || hasName(heard)) return heard;
+  const again = await hearExactly(audio, names).catch(() => null);
+  return again && hasName(again) ? { ...again, maybe: [heard.text] } : heard;
 }
 
 const lettersOf = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -391,7 +405,7 @@ async function writeDown(audio, expect) {
   const other = heard.doubts.length > 0 && azureFor("seconds") && await hearEither(audio, expect).catch(() => null);
   if (!other) return heard;
   if (lettersOf(other.text) === lettersOf(heard.text)) heard.doubts = [];
-  else heard.maybe = [other.text, ...other.maybe];
+  else heard.maybe = [...heard.maybe || [], other.text, ...other.maybe];
   return heard;
 }
 
@@ -421,13 +435,19 @@ const microphoneError = (error) => new Error(error?.name === "NotFoundError" ? "
 // The microphone stays open during a lesson, so the browser asks once and no first word is lost. Nothing is recorded
 // or sent until it is the learner's turn.
 let ear = null;
+let closings = 0; // so a microphone that was still opening when it was closed does not come on after all
 async function openEar() {
   if (ear?.stream.active) {
     await ear.context.resume();
     return ear;
   }
+  const before = closings;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    if (closings !== before) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error("closed while opening"); // nobody is waiting for it any more
+    }
     const context = new AudioContext(), meter = context.createAnalyser();
     meter.fftSize = 2048;
     context.createMediaStreamSource(stream).connect(meter);
@@ -438,6 +458,7 @@ async function openEar() {
   return ear;
 }
 export function closeEar() {
+  closings += 1;
   ear?.stream.getTracks().forEach((t) => t.stop());
   ear?.context.close();
   ear = null;

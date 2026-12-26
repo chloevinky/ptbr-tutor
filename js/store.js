@@ -18,11 +18,16 @@ const fresh = () => ({
 
 function complete(saved) {
   const base = fresh();
-  return { ...base, ...saved, settings: { ...base.settings, ...saved?.settings } };
+  return { ...base, ...saved, settings: { ...base.settings, ...saved?.settings }, learner: saved?.learner ? { names: [], ...saved.learner } : null };
 }
 
 let connection, copy;
 export const db = () => copy;
+
+// Names the learner says: their own first, then people and places in their life. The limits are ElevenLabs's.
+export const cleanNames = (list) => [...new Map(list.map((n) => (n || "").replace(/[<>{}[\]\\\s]+/g, " ").trim())
+  .filter((n) => n && n.length <= 50 && n.split(/[\s-]+/).length <= 5).map((n) => [n.toLowerCase(), n])).values()].slice(0, 100);
+export const knownNames = () => cleanNames([copy.learner?.name, ...(copy.learner?.names || [])]);
 
 export async function open() {
   connection = await new Promise((resolve, reject) => {

@@ -2,7 +2,7 @@
 import { decide, waiting } from "./cards.js";
 import { LISTENING } from "./config.js";
 import { db, save } from "./store.js";
-import { canListen, say, startListening, watchSpeech } from "./speech.js";
+import { canListen, closeEar, say, startListening, watchSpeech } from "./speech.js";
 
 // Builds an element. Text always goes in as text, never as markup.
 export function el(tag, props = {}, ...children) {
@@ -73,6 +73,7 @@ export const field = (label, control, note) => el("div", { className: "field" },
 /* ---- microphone ---- */
 
 let current = null; // the microphone on the page
+let paused = false; // the learner pressed Pause: it stays shut, whatever the tutor says, until they press the button to talk
 export function stopMic() {
   current?.drop();
   current = null;
@@ -88,19 +89,23 @@ watchSpeech((on) => {
 });
 document.addEventListener("visibilitychange", () => document.hidden && current?.rest());
 
-// The microphone button. Hands-free, it opens by itself after the tutor speaks and closes when the learner pauses.
-// Pressing it starts a turn, or ends one at once. `options` is asked at every turn.
+// The microphone button. Hands-free, it opens by itself after the tutor speaks and closes when the learner stops talking.
+// Pressing it starts a turn, or ends one at once. Pause closes it without sending anything. `options` is asked at every turn.
 export function mic(onHeard, options) {
   if (!canListen()) {
     return el("p", { className: "small soft" }, "This browser can't hear you. Use Microsoft Edge, or ", link("#/settings", "connect ElevenLabs"), ".");
   }
   const label = el("span", {}), status = statusLine();
   let state, recording, wanted = false, misses = 0;
+  const name = () => {
+    label.textContent = { idle: paused ? "Paused. Press to talk" : "Press to talk", starting: "One moment…", on: "Listening…", hearing: "I hear you…", busy: "Checking…" }[state];
+    hold.hidden = paused || (!db().settings.handsfree && ["idle", "busy"].includes(state)); // only when there is something to pause
+  };
   const set = (next, text = "", error = false) => {
     state = next;
     talk.className = `mic ${next}`;
     talk.disabled = next === "busy";
-    label.textContent = { idle: "Press to talk", starting: "One moment…", on: "Listening, go ahead…", hearing: "I hear you. Pause when you finish", busy: "Checking…" }[next];
+    name();
     status.className = `status ${error ? "error" : ""}`;
     status.textContent = text;
   };
@@ -145,26 +150,39 @@ export function mic(onHeard, options) {
     recording = null;
   };
   const talk = el("button", { type: "button", onclick: () => {
-    if (state !== "idle") return recording?.stop?.();
+    if (state !== "idle") {
+      wanted = false; // if nothing was said, do not open again by itself
+      return recording?.stop?.();
+    }
+    paused = false;
     wanted = db().settings.handsfree;
     begin();
   } }, icon("mic", 20), label);
+  const hold = button("Pause", () => {
+    paused = db().settings.handsfree;
+    wanted = false;
+    pause();
+    closeEar(); // so the browser shows that the microphone is off
+    name();
+  }, "pause");
   set("idle");
   current = {
     pause, drop,
     rest() {
       wanted = false;
       pause();
+      name();
     },
     yourTurn: () => wanted && begin(),
     // The tutor has just said something new, so the learner is next.
-    expect: () => (wanted = db().settings.handsfree),
+    expect: () => (wanted = db().settings.handsfree && !paused),
   };
-  return el("div", { className: "mic-area" }, talk, status);
+  return el("div", { className: "mic-area" }, el("div", { className: "mic-row" }, talk, hold), status);
 }
 export const micNext = () => current?.expect();
 export const micNow = () => current?.yourTurn();
 export const micRest = () => current?.rest();
+export const micUnpause = () => (paused = false);
 
 /* ---- shared panels ---- */
 

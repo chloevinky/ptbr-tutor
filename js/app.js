@@ -5,9 +5,9 @@ import { AZURE_FREE, BANDS, ELEVEN_FREE, SKILLS } from "./config.js";
 import { GRAMMAR, SOUNDS } from "./content.js";
 import { level } from "./levels.js";
 import { azureRegion, azureVoices, browserVoices, canListen, closeEar, hasAzure, hasEleven, hearsBoth, hush, pickVoice, setAzure, setEleven, used, voiceName } from "./speech.js";
-import { backup, bandFor, db, erase, open, reload, restore, save, streak, today } from "./store.js";
+import { backup, bandFor, cleanNames, db, erase, open, reload, restore, save, streak, today } from "./store.js";
 import * as tutor from "./tutor.js";
-import { box, button, capital, cardPicker, date, el, field, fix, icon, link, listen, marked, meter, mic, micNext, micNow, micRest, phraseCard, plural, pt, read, run, setting, soft, speedPicker, statusLine, stopMic, table, toast } from "./ui.js";
+import { box, button, capital, cardPicker, date, el, field, fix, icon, link, listen, marked, meter, mic, micNext, micNow, micRest, micUnpause, phraseCard, plural, pt, read, run, setting, soft, speedPicker, statusLine, stopMic, table, toast } from "./ui.js";
 
 const main = document.getElementById("main");
 const NAV = { "": "Lesson", cards: "Flashcards", progress: "Progress", settings: "Settings" };
@@ -63,7 +63,7 @@ function desk(s) {
   // Shows the learner's message at once, then the tutor's answer when it comes.
   async function send(message, shown) {
     const waiting = [shown && el("div", { className: "me" }, el("p", {}, shown)), el("div", { className: "tutor thinking", role: "status" }, "Your tutor is thinking…")].filter(Boolean);
-    const controls = [...main.querySelectorAll("button, textarea, input")].filter((c) => !c.disabled);
+    const controls = [...main.querySelectorAll("button:not(.pause), textarea, input")].filter((c) => !c.disabled); // listening can be paused at any time
     controls.forEach((c) => (c.disabled = true));
     status.textContent = "";
     log.append(...waiting);
@@ -111,6 +111,7 @@ function desk(s) {
   const repeating = reply.ask === "repeat";
   const free = el("input", { type: "checkbox", id: "handsfree", checked: db().settings.handsfree, onchange: async () => {
     await setting("handsfree", free.checked);
+    micUnpause();
     if (!free.checked) return micRest();
     micNext();
     micNow();
@@ -170,7 +171,8 @@ const prepare = (id) => tutor.plan(id).catch((error) => toast(`Your lesson sheet
 /* ---- the paper ---- */
 
 function papers(s, { hand, redraw: turnTo }) {
-  const { data } = s, ended = Boolean(s.ended_at), jots = tutor.turnsOf(s.id).flatMap((t) => t.reply.jot);
+  const { data } = s, ended = Boolean(s.ended_at), written = tutor.turnsOf(s.id).flatMap((t) => t.reply.jot);
+  const jots = written.filter((j, i) => written.findIndex((x) => x.pt.trim().toLowerCase() === j.pt.trim().toLowerCase()) === i); // each only once
   // Planned sheets stay out of sight until the tutor has put them on the desk.
   const seen = data.sheets.map((sheet, i) => i + 1).filter((n) => ended || n === data.sheet || tutor.turnsOf(s.id).some((t) => t.reply.sheet === n) || n < (data.first_planned || Infinity));
   const current = viewing || (ended ? -1 : data.sheet), sheet = data.sheets[current - 1];
@@ -244,6 +246,7 @@ function home() {
   const wish = el("input", { type: "text", id: "wish", maxLength: 300, placeholder: "For example: ordering food, or the past tense" });
   const begin = (mode, busy) => run(scope, busy, async () => {
     const id = await tutor.start(mode, wish.value.trim());
+    micUnpause();
     prepare(id);
     viewing = 0;
     redraw(id, true);
@@ -266,7 +269,7 @@ function home() {
     last.session_id && el("p", {}, link(`#/session/${last.session_id}`, "Open those notes")),
   ] : [el("h2", {}, "How a lesson works"), el("ul", { className: "how" },
     el("li", {}, "Your tutor talks to you and leads the lesson."), el("li", {}, "Papers appear here, and you go through them together."),
-    el("li", {}, "When your tutor stops talking, just answer. Pause when you finish. You can also type."), el("li", {}, "Ask anything at any time, in English or Portuguese."), el("li", {}, "Leave whenever you like. The lesson waits for you."))])));
+    el("li", {}, "When your tutor stops talking, just answer, and stop when you finish. You can also type."), el("li", {}, "Ask anything at any time, in English or Portuguese."), el("li", {}, "Leave whenever you like. The lesson waits for you."))])));
 }
 
 // Draws a session again after a change, unless the learner has moved to another page.
@@ -407,16 +410,18 @@ function form(submit, action, ...children) {
   return node;
 }
 
+const NAME_NOTE = "Your tutor uses it and listens for it. It is sent to Claude and to the speech services you connect.";
+
 function profileForm() {
-  const { name = "", interests = "", goals = "" } = db().learner;
+  const { name = "", names, interests = "", goals = "" } = db().learner;
   const inputs = {
-    name: el("input", { type: "text", id: "name", maxLength: 40, value: name }),
+    name: el("input", { type: "text", id: "name", maxLength: 40, value: name }), names: el("textarea", { id: "names", rows: 2, maxLength: 2000, value: names.join(", ") }),
     interests: el("textarea", { id: "interests", rows: 2, maxLength: 1000, value: interests }), goals: el("textarea", { id: "goals", rows: 2, maxLength: 1000, value: goals }),
   };
   return form("Save", async () => {
-    await save((d) => Object.assign(d.learner, Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()]))));
+    await save((d) => Object.assign(d.learner, Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])), { names: cleanNames(inputs.names.value.split(/[,\n]/)) }));
     toast("Saved. Your next lesson will use it.");
-  }, field("Your first name (optional)", inputs.name, "Only shown on this page. It is never sent anywhere."), field("What are you interested in?", inputs.interests), field("What do you want Portuguese for?", inputs.goals));
+  }, field("Your first name (optional)", inputs.name, NAME_NOTE), field("Other names you say", inputs.names, "Your town, family, friends, workplace, with commas between them. Your tutor adds to these, and listens for them. They are sent to the same places."), field("What are you interested in?", inputs.interests), field("What do you want Portuguese for?", inputs.goals));
 }
 
 function keyForm(done) {
@@ -433,7 +438,7 @@ function keyForm(done) {
 function elevenForm() {
   const key = el("input", { type: "password", id: "eleven-key", autocomplete: "off", spellcheck: false });
   const site = (path, text) => el("a", { href: `https://elevenlabs.io${path}`, target: "_blank", rel: "noopener noreferrer" }, text);
-  return el("div", {}, el("p", {}, hasEleven() ? "Connected. ElevenLabs writes down what you say, mistakes included." : "Optional, and free for 4.5 hours of your speech a month. It writes down what you really say, so your tutor sees your mistakes, and you can mix English and Portuguese."),
+  return el("div", {}, el("p", {}, hasEleven() ? "Connected. ElevenLabs writes down what you say, mistakes included." : "Optional, and free for 4.5 hours of your speech a month. It writes down what you really say, so your tutor sees your mistakes, and you can mix English and Portuguese. It also hears names of people and places far better than Azure."),
     el("details", { open: !hasEleven() }, el("summary", {}, "How to get a key, and your privacy"), el("ol", {},
       el("li", {}, "Create a free account at ", site("/", "elevenlabs.io"), "."),
       el("li", {}, "Create a key on the ", site("/app/settings/api-keys", "API keys page"), ". If you limit what it may do, allow Speech to Text."),
@@ -532,10 +537,10 @@ function welcome() {
         if (!key.value.trim()) throw new Error("Your tutor needs a Claude API key to talk to you.");
         setKey(key.value);
       }
-      await save((d) => (d.learner = { name: name.value.trim(), interests: "", goals: "", met: false }));
+      await save((d) => (d.learner = { name: name.value.trim(), names: [], interests: "", goals: "", met: false }));
       if (["", "#/"].includes(location.hash)) route();
       else location.hash = "#/";
-    }, field("Your first name (optional)", name, "Only shown on this page. It is never sent anywhere."),
+    }, field("Your first name (optional)", name, NAME_NOTE),
     key && field("Claude API key", key, "It stays in this browser and is sent only to Claude.")))));
 }
 

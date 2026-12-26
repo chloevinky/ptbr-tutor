@@ -23,6 +23,7 @@ export const LISTENING = {
   idle: 25, // nobody speaks: stop listening
   longest: 55, longest_scored: 28, // Azure takes 60, or 30 when it scores the sounds
   doubt: 0.55, // ElevenLabs less certain of a word than this: the tutor is told it may be misheard
+  doubt_name: 0.75, // any word less certain than this may be a name it does not know: listen again for the learner's own names
   sure: { pt: 0.75, en: 0.8 }, // Azure this confident in the expected language: do not try the other one
   expected: { pt: 0.2, en: 0.1 }, // head start for the expected language; people learning Portuguese mostly speak it
   busy: [700, 1500, 3000], // milliseconds before asking a busy service again

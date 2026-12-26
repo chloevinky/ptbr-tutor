@@ -84,7 +84,9 @@ main[data-view=desk] { display: grid; grid-template-columns: minmax(360px, 5fr) 
 .task button { margin-left: auto; }
 .speak { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
 .mic-area { flex: 1 1 200px; }
-.mic { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; font-size: 17px; background: var(--main); border-color: var(--main); color: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+.mic-row { display: flex; gap: 8px; }
+.pause { flex: none; min-height: 48px; padding: 0 18px; }
+.mic { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; font-size: 17px; background: var(--main); border-color: var(--main); color: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
 .mic:hover:not(:disabled) { background: var(--main-dark); }
 .mic.on, .mic.on:hover:not(:disabled) { background: #fff; color: var(--main-dark); }
 .mic.on .icon { filter: invert(1); }
@@ -201,6 +203,8 @@ th { font-size: 14px; color: var(--soft); }
   .composer { padding-block: 10px; }
   .speak { margin-bottom: 8px; }
   .mic-area { flex: 1 1 130px; }
+  .mic { padding: 8px; font-size: 16px; }
+  .pause { padding: 0 12px; }
   .switch button { padding: 7px 8px; font-size: 14px; }
   .helps { margin-top: 8px; }
   /* Before a lesson there is nothing to pin, so the page scrolls as one. */

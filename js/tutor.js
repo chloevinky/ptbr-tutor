@@ -5,7 +5,7 @@ import { GRAMMAR, SITUATIONS, SOUNDS } from "./content.js";
 import { level, record } from "./levels.js";
 import { PROMPTS, SHAPES } from "./prompts.js";
 import { language } from "./speech.js";
-import { add, bandFor, db, find, markDay, now, save, today } from "./store.js";
+import { add, bandFor, cleanNames, db, find, knownNames, markDay, now, save, today } from "./store.js";
 
 /* ---- comparing words ---- */
 
@@ -35,6 +35,11 @@ function weakSounds() {
   return SOUNDS.map((s) => ({ ...s, ...db().sounds[s.id] })).filter((s) => s.count >= 3 && s.average < 80).sort((a, b) => a.average - b.average);
 }
 
+function nameText() {
+  const { name } = db().learner, others = knownNames().filter((n) => n !== name);
+  return [`Their name: ${name || "not known yet"}`, others.length && `Names of people and places in their life: ${others.join(", ")}`].filter(Boolean).join("\n");
+}
+
 function snapshot() {
   const { learner, vocab, errors, notes } = db(), weak = weakSounds();
   const top = [...errors].sort((a, b) => b.times_seen - a.times_seen || b.last_seen.localeCompare(a.last_seen)).slice(0, CONTEXT.recurring_errors);
@@ -42,6 +47,7 @@ function snapshot() {
   return [
     "# This learner",
     `Today is ${today()}. Native language: English.`,
+    nameText(),
     `Interests: ${learner.interests || "not known yet"}`,
     `Goals: ${learner.goals || "not known yet"}`,
     ...(weak.length ? ["", "## Sounds they find hard", ...weak.map((s) => `- ${s.name}, as in ${s.like}. ${s.how}`)] : []),
@@ -146,11 +152,17 @@ function applyReply(d, id, reply) {
   }
 }
 
+// Names to listen for from now on. Only what the learner said or typed counts, spelled out or not, never a guess.
+function keepNames(d, names, message) {
+  const letters = (text) => plain(text).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), said = letters(message);
+  d.learner.names = cleanNames([...names.filter((n) => letters(n) && said.includes(letters(n))), ...d.learner.names]);
+}
+
 const spoke = (reply) => reply.say.some((p) => p.text.trim()) || reply.target_pt.trim();
 const empty = () => new Error("Your tutor lost the thread. Please try again.");
 
 export async function start(mode, request = "") {
-  const system = mode === "meeting" ? "Nothing is known about this learner yet." : `${snapshot()}\n\n${levelText()}`;
+  const system = mode === "meeting" ? `Nothing else is known about this learner yet.\n${nameText()}` : `${snapshot()}\n\n${levelText()}`;
   const message = `[start] The learner sits down.${request ? ` They said they would like this today: ${request}` : ""}`;
   const reply = await askTutor(mode, system, [], message);
   if (!spoke(reply)) throw empty();
@@ -227,6 +239,7 @@ export async function send(id, { text = "", heard, button, answers }) {
     data.waiting.splice(0, waiting.length);
     if (answers) Object.assign(data.sheets[number - 1], { given: answers, marks: marks || [] });
     applyReply(d, id, reply);
+    if (!button) keepNames(d, reply.names, shown);
     const help = d.turns.findLast((t) => t.session_id === id).help;
     add(d, "turns", { session_id: id, created_at: now(), learner_text: shown, quiet: Boolean(button), words: graded?.[0] === "speaking" ? heard.words : null, spoken: Boolean(heard), unclear: heard && !graded ? unclear(heard) : [], sent, reply, help: [] });
     logErrors(d, reply.corrections, skill, id, own);
