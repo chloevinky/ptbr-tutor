@@ -469,19 +469,22 @@ function azureForm() {
     }, field(hasAzure() ? "Replace the key" : "Key 1", key), field("Region", region, hasAzure() ? "Empty both boxes and save to disconnect." : "")));
 }
 
+// Full of the sounds that differ most across Brazil: "s" before a consonant or at the end, and "r" before one.
+const SAMPLE = "Oi! As festas das escolas começam às três da tarde, mesmo em março.";
+
 function voiceSettings() {
   const { voice, autoplay: on } = db().settings, place = el("div", {}), auto = el("input", { type: "checkbox", id: "autoplay", checked: on, onchange: () => setting("autoplay", auto.checked) });
   const quiet = el("select", { id: "quiet", onchange: () => setting("quiet", Number(quiet.value)) }, [[1.2, "Short"], [0, "Normal, about 2 seconds"], [3.5, "Long"], [5, "Very long"]].map(([value, text]) => el("option", { value, selected: db().settings.quiet === value }, text)));
   place.append(field("Speaking speed", speedPicker("speed-setting"), "Automatic follows your listening level."), el("p", {}, el("label", { className: "check", htmlFor: "autoplay" }, auto, " Read new text aloud by itself")),
     field("How long a pause ends your turn", quiet, "In a lesson. Choose longer if you get cut off while thinking."));
   if (hasAzure()) {
-    const names = azureVoices(), pick = el("select", { id: "voice", onchange: async () => { await setting("voice", pick.value); read([["Oi! Eu sou a voz do seu tutor.", "pt"]]); } },
+    const names = azureVoices(), pick = el("select", { id: "voice", onchange: async () => { await setting("voice", pick.value); read([[SAMPLE, "pt"]]); } },
       names.map((n) => el("option", { value: n, selected: n === voice || (!voice && n.includes("Francisca")) }, voiceName(n))));
     place.prepend(field("Voice", pick));
   } else {
     browserVoices().then((list) => {
       const found = pickVoice(list, "pt-br");
-      place.prepend(el("div", { className: "row" }, el("span", {}, found ? `Using this browser's voice: ${found.name}.` : "This browser has no Brazilian voice. Open the page in Microsoft Edge, or connect Azure Speech."), found && listen(["Oi! Eu sou a voz do seu tutor.", "pt"])));
+      place.prepend(el("div", { className: "row" }, el("span", {}, found ? `Using this browser's voice: ${found.name}.` : "This browser has no Brazilian voice. Open the page in Microsoft Edge, or connect Azure Speech."), found && listen([SAMPLE, "pt"])));
     });
   }
   return place;

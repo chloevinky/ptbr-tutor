@@ -74,7 +74,7 @@ export function azureVoices() {
   const names = JSON.parse(saved("azure_voices") || "[]");
   return names.length ? names : ["pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"];
 }
-export const voiceName = (id) => id.replace(/^pt-BR-|(Multilingual)?Neural$/g, "");
+export const voiceName = (id) => id.replace(/^pt-BR-|Neural$/g, "").replace(/Multilingual$/, " (multilingual)"); // some names come in both kinds
 
 export const hasEleven = () => Boolean(saved("elevenlabs_key"));
 let elevenOff = false; // its free time is used up or it refused the key, so it is left alone until the page is opened again
